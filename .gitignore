@@ -1,0 +1,17 @@
+# Build output
+/bin/
+*.test
+*.out
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Local stores, caches and run output are never committed
+/store/
+*.store/
+/lab/cache/
+/lab/runs/
+
