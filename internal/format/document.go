@@ -122,15 +122,15 @@ func (f *Fields) Int(name string) (int64, error) {
 	return n, nil
 }
 
-// maxCount is the largest count the program reads: 2^31 - 1, so a count
-// always fits an int.
-const maxCount = 1<<31 - 1
+// Count gives a count as an int. The build fails here on a platform where an
+// int cannot hold every whole number of the format, so no count is cut short.
+const _ int = MaxInt
 
-// Count gives the field as a count: a whole number from 0 to 2^31 - 1.
+// Count gives the field as a count: a whole number of 0 or more.
 func (f *Fields) Count(name string) (int, error) {
 	n, ok := f.Value(name).AsInt()
-	if !ok || n < 0 || n > maxCount {
-		return 0, f.wrongKind(name, "a whole number from 0 to 2147483647")
+	if !ok || n < 0 {
+		return 0, f.wrongKind(name, "a whole number of 0 or more")
 	}
 	return int(n), nil
 }

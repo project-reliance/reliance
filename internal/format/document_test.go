@@ -121,7 +121,6 @@ func TestFieldsKinds(t *testing.T) {
 		{"String on a whole number", func() error { _, err := f.String("int"); return err }},
 		{"Int on a string", func() error { _, err := f.Int("str"); return err }},
 		{"Count on -1", func() error { _, err := f.Count("neg"); return err }},
-		{"Count on 2^31", func() error { _, err := f.Count("big"); return err }},
 		{"Count on a string", func() error { _, err := f.Count("str"); return err }},
 		{"Hash on 63 hex digits", func() error { _, err := f.Hash("h63"); return err }},
 		{"Hash with an uppercase letter", func() error { _, err := f.Hash("hup"); return err }},
@@ -165,6 +164,32 @@ func TestFieldsKinds(t *testing.T) {
 	}
 	_, err = f.Count("neg")
 	expectDocError(t, err, "S6", "neg")
+}
+
+func TestFieldsCount(t *testing.T) {
+	v := mustDecode(t, `{"zero":0,"a":2147483647,"b":2147483648,"top":9007199254740991,"neg":-1,"yes":true,"str":"1"}`)
+	f, err := ReadRecord(v, "", "zero", "a", "b", "top", "neg", "yes", "str")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := []struct {
+		name string
+		want int
+	}{
+		{"zero", 0},
+		{"a", 2147483647},
+		{"b", 2147483648},
+		{"top", 9007199254740991},
+	}
+	for _, tt := range accepted {
+		if n, err := f.Count(tt.name); err != nil || n != tt.want {
+			t.Errorf("Count(%s) gives %d, %v, want %d", tt.name, n, err, tt.want)
+		}
+	}
+	for _, name := range []string{"neg", "yes", "str"} {
+		_, err := f.Count(name)
+		expectDocError(t, err, "S6", name)
+	}
 }
 
 func TestIsName(t *testing.T) {
