@@ -79,8 +79,10 @@ func Run(scopeFile, tablesFile, coverageFile string, in io.Reader, out, diag io.
 		}
 	}()
 
+	// The command line tests the range of each limit. This test stays for
+	// every other caller.
 	if opt.Limits.Check() != nil || opt.Sizes.Check() != nil {
-		r.say("judge: every limit must be at least 1")
+		r.say("judge: a limit is outside its range")
 		return r.finish(usageLine, exitInput)
 	}
 	if status, ok := r.readDocuments(scopeFile, tablesFile, coverageFile); !ok {
@@ -208,14 +210,41 @@ func reason(err error) string {
 	return "an unknown problem"
 }
 
+// errOutputFlush stands for a failed flush of standard output before a
+// read of standard input.
+var errOutputFlush = errors.New("standard output cannot be flushed")
+
+// flushingReader flushes the verdicts and the lines for people before every
+// read of the input. A read of the input is where the program can wait for
+// its caller, and the caller may wait for the verdicts of the lines it has
+// sent. The buffered reader takes many lines with one read, so a file of
+// many lines still goes out in large writes.
+type flushingReader struct {
+	in io.Reader
+	r  *run
+}
+
+func (f *flushingReader) Read(p []byte) (int, error) {
+	if err := f.r.out.Flush(); err != nil {
+		return 0, errOutputFlush
+	}
+	// Nothing depends on the lines for people, so a failed flush of them
+	// is dropped.
+	f.r.diag.Flush()
+	return f.in.Read(p)
+}
+
 // judgeLines gives one verdict for each line of standard input.
 func (r *run) judgeLines(in io.Reader) int {
-	lines := newLineReader(in, r.opt.Limits.MaxBytes)
+	lines := newLineReader(&flushingReader{in: in, r: r}, r.opt.Limits.MaxBytes)
 	var text []byte
 	for number := 1; ; number++ {
 		data, over, err := lines.next()
 		if err == io.EOF {
 			break
+		}
+		if errors.Is(err, errOutputFlush) {
+			return r.outputFailed()
 		}
 		if err != nil {
 			r.say("judge: standard input cannot be read to its end")

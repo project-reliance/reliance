@@ -191,6 +191,46 @@ func TestDocumentKindRejects(t *testing.T) {
 	}
 }
 
+// manyFields gives a scope document with kind and n more fields with
+// different names.
+func manyFields(t *testing.T, n int) format.Value {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(`{"format":1,"type":"scope","kind":"function"`)
+	for i := range n {
+		b.WriteString(`,"f` + strconv.Itoa(i) + `":0`)
+	}
+	b.WriteString("}")
+	return decode(t, b.String())
+}
+
+// within runs f and fails the test when it does not end within 5 seconds.
+func within(t *testing.T, name string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not end within 5 seconds", name)
+	}
+}
+
+func TestManyFieldsStayInStep(t *testing.T) {
+	v := manyFields(t, 300000)
+	var kind string
+	var err error
+	within(t, "DocumentKind", func() { kind, err = DocumentKind(v) })
+	if err != nil || kind != "function" {
+		t.Fatalf("kind %q, %v", kind, err)
+	}
+	within(t, "ParseFunction", func() { _, err = ParseFunction(v, DefaultSizes()) })
+	expectRule(t, err, "S4")
+}
+
 func TestFunctionFields(t *testing.T) {
 	missing := `{"format":1,"type":"scope","kind":"function","inputs":{"form":"bool"},"outcomes":{"form":"bool"}}`
 	_, err := parseFunction(t, missing, DefaultSizes())

@@ -60,6 +60,34 @@ func TestReadDocumentRules(t *testing.T) {
 	}
 }
 
+func TestCheckDocumentType(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		rule string
+	}{
+		{"a value that is not a record", `[]`, "S1"},
+		{"format missing", `{"type":"x"}`, "S2"},
+		{"format 2", `{"format":2,"type":"x"}`, "S2"},
+		{"type missing", `{"format":1}`, "S3"},
+		{"type a number", `{"format":1,"type":7}`, "S3"},
+		{"another type", `{"format":1,"type":"y"}`, "S3"},
+		{"a right document with fields that the type does not define", `{"format":1,"type":"x","a":1,"b":2}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckDocumentType(mustDecode(t, tt.text), "x")
+			if tt.rule == "" {
+				if err != nil {
+					t.Fatalf("error %v", err)
+				}
+				return
+			}
+			expectDocError(t, err, tt.rule, "-")
+		})
+	}
+}
+
 func TestReadDocumentAccepted(t *testing.T) {
 	f, err := ReadDocument(mustDecode(t, `{"type":"x","a":"s","format":1}`), "x", "a")
 	if err != nil {

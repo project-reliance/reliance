@@ -17,16 +17,9 @@ const (
 // DocumentKind reads only `kind` of a scope document, after rules S1 to S3.
 // The other fields are not looked at. The error is a *format.DocError.
 func DocumentKind(v format.Value) (string, error) {
-	// Name every field the record holds, so that only S1 to S3 can fail.
-	var names []string
-	if fields, ok := v.AsRecord(); ok {
-		for _, f := range fields {
-			if f.Key != "format" && f.Key != "type" {
-				names = append(names, f.Key)
-			}
-		}
-	}
-	if _, err := format.ReadDocument(v, "scope", names...); err != nil {
+	// A document comes from outside, so the work here must not grow faster
+	// than the number of its fields.
+	if err := format.CheckDocumentType(v, "scope"); err != nil {
 		return "", err
 	}
 	kindValue, ok := v.Get("kind")

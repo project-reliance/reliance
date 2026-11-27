@@ -5,8 +5,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"runtime/debug"
+	"syscall"
 	"time"
 
 	"reliance/internal/format"
@@ -26,7 +30,44 @@ const (
 var clock = time.Now
 
 func main() {
+	ownerOnlyFileMask()
+	// A write to a pipe that nobody reads must fail and return an error,
+	// not end the process by a signal. Then a failed write to standard
+	// output ends with exit status 4, and a failed line for people changes
+	// nothing.
+	signal.Ignore(syscall.SIGPIPE)
+	if err := harden(); err != nil {
+		say(os.Stderr, "reliance: the process cannot be protected: "+err.Error())
+		if len(os.Args) < 2 || os.Args[1] != "judge" {
+			emit(os.Stdout, os.Stderr, problem("machine failure"), exitMachine)
+		}
+		os.Exit(exitMachine)
+	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+// ownerOnlyFileMask sets the file creation mask of the process to 0077, so
+// a file or directory that the process or a worker it starts makes is for
+// the owner alone. The store sets and checks the exact mode of each entry
+// it makes; the mask is a second measure behind that.
+func ownerOnlyFileMask() {
+	syscall.Umask(0o077)
+}
+
+// harden sets how the process ends when the Go runtime fails. Without it
+// the runtime ends with exit status 2, which means an unusable input, so a
+// caller could take a crash for an answer. With it the process ends by the
+// abort signal, and no core file is written, because a core file would hold
+// documents and inputs.
+func harden() error {
+	debug.SetTraceback("crash")
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0); errno != 0 {
+		return fmt.Errorf("the process cannot be made not dumpable: %w", errno)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 0, Max: 0}); err != nil {
+		return fmt.Errorf("the core file limit cannot be set to 0: %w", err)
+	}
+	return nil
 }
 
 // run is the program without the process around it. It returns the exit

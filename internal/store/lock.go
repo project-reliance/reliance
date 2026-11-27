@@ -121,22 +121,23 @@ func (s *Store) Lock(wait time.Duration) (unlock func() error, err error) {
 	return unlock, nil
 }
 
-// openLock opens the lock file for writing. It must be the file that
-// passed the test of Open, and it must still pass that test.
+// openLock opens the lock file for reading and writing, against the handle
+// that passed the test of Open. It must be that file, and it must still
+// pass that test.
 func (s *Store) openLock() (*os.File, error) {
-	f, fi, err := openFileEntry(s.root, "lock", os.O_RDWR)
-	if err != nil {
-		return nil, entryProblem(err, ErrUnsafe, "lock")
+	c, err := openFileContent(s.top.fd, "lock", s.lock, syscall.O_RDWR)
+	switch {
+	case errors.Is(err, errChanged):
+		return nil, fmt.Errorf("%w: %v", ErrUnsafe, err)
+	case err != nil:
+		return nil, err
 	}
-	if !os.SameFile(fi, s.lockInfo) {
-		f.Close()
-		return nil, fmt.Errorf("%w: lock changed since the store was opened", ErrUnsafe)
-	}
-	if !entrySafe(fi, s.user, noWrite) {
-		f.Close()
+	if !c.safe(s.user, noWrite) {
+		c.close()
 		return nil, fmt.Errorf("%w: lock is open to others", ErrUnsafe)
 	}
-	return f, nil
+	// The file takes over the descriptor and closes it.
+	return os.NewFile(uintptr(c.fd), "lock"), nil
 }
 
 // flock applies the flock operation how to the open file f.
@@ -218,17 +219,19 @@ func writeHolder(f *os.File) error {
 }
 
 // removeLeftovers removes what a stopped process left in tmp. It runs only
-// under the lock, when no write of this store is under way. It touches
-// nothing outside tmp. A leftover that cannot be removed does no harm,
-// because nothing in tmp is ever read as evidence, so failures are ignored.
+// under the lock, when no write of this store is under way. It removes
+// only entries of tmp that are not directories, and it goes into nothing,
+// because the gate never makes a directory in tmp. A leftover that cannot
+// be removed does no harm, because nothing in tmp is ever read as
+// evidence, so failures are ignored.
 func (s *Store) removeLeftovers() {
-	d, err := s.tmp.Open(".")
+	fd, err := openDirContent(s.tmp)
 	if err != nil {
 		return
 	}
-	names, _ := d.Readdirnames(-1)
-	d.Close()
+	names, _ := readNames(fd)
+	syscall.Close(fd)
 	for _, name := range names {
-		s.tmp.RemoveAll(name)
+		unlinkAt(s.tmp.fd, name)
 	}
 }

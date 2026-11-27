@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -339,6 +340,28 @@ func TestInitConcurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
+}
+
+// A file creation mask that the gate inherits must not change the modes of
+// what it makes. The test changes the mask of the whole test process, so it
+// does not run in parallel, and it puts the mask back at its end.
+func TestCreationMask(t *testing.T) {
+	cases := []struct {
+		name string
+		mask int
+	}{
+		{"0777", 0o777},
+		{"0000", 0o000},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "s")
+			openEverything(t, dir)
+			old := syscall.Umask(c.mask)
+			defer syscall.Umask(old)
+			wantExactModes(t, dir)
+		})
+	}
 }
 
 // The documents must be the exact bytes of the examples.

@@ -1,12 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"os"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -57,45 +57,75 @@ func TestVersion(t *testing.T) {
 }
 
 func TestVersionRecord(t *testing.T) {
-	const rev = "0123456789abcdef0123456789abcdef01234567"
-	tests := []struct {
-		name     string
-		settings []debug.BuildSetting
-		want     string
-	}{
-		{"section 4.7", nil, `{"format":1,"go":"go1.26.10","interpreter":"none","revision":"unknown","version":"0.1.0-dev"}`},
-		{"modified", []debug.BuildSetting{{Key: "vcs.revision", Value: rev}, {Key: "vcs.modified", Value: "true"}},
-			`{"format":1,"go":"go1.26.10","interpreter":"none","revision":"` + rev + `+dirty","version":"0.1.0-dev"}`},
-		{"clean", []debug.BuildSetting{{Key: "vcs", Value: "git"}, {Key: "vcs.revision", Value: rev}, {Key: "vcs.modified", Value: "false"}},
-			`{"format":1,"go":"go1.26.10","interpreter":"none","revision":"` + rev + `","version":"0.1.0-dev"}`},
-		{"a revision that is not 40 hex digits", []debug.BuildSetting{{Key: "vcs.revision", Value: strings.ToUpper(rev)}},
-			`{"format":1,"go":"go1.26.10","interpreter":"none","revision":"unknown","version":"0.1.0-dev"}`},
-		{"modified without a revision", []debug.BuildSetting{{Key: "vcs.modified", Value: "true"}},
-			`{"format":1,"go":"go1.26.10","interpreter":"none","revision":"unknown","version":"0.1.0-dev"}`},
-	}
-	for _, tt := range tests {
-		if got := string(format.Canonical(versionRecord("go1.26.10", tt.settings))); got != tt.want {
-			t.Fatalf("%s: %s", tt.name, got)
-		}
+	// Section 4.7: a build that did not record the revision.
+	want := `{"format":1,"go":"go1.26.10","interpreter":"none","revision":"unknown","version":"0.1.0-dev"}`
+	if got := string(format.Canonical(versionRecord("go1.26.10", "unknown"))); got != want {
+		t.Fatalf("section 4.7: %s", got)
 	}
 }
 
-// The built program is run once, when a gate has built it.
-func TestBuiltProgram(t *testing.T) {
-	path, err := filepath.Abs(filepath.Join("..", "..", "bin", "reliance"))
+// runBuilt runs the program that the test built from the source, with real
+// pipes for its standard input and output. It gives the output and the
+// exit status.
+func runBuilt(t *testing.T, stdin string, args ...string) (string, int) {
+	t.Helper()
+	path, err := builtProgram()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("build the program: %v", err)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Skip("bin/reliance is not built")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "version").Output()
-	if err != nil {
-		t.Fatalf("bin/reliance version: %v", err)
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &cappedBuffer{cap: 1 << 20}
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("run %v: %v", args, err)
 	}
-	if !strings.Contains(string(out), `"version":"0.1.0-dev"`) {
-		t.Fatalf("output %q", out)
+	return out.String(), cmd.ProcessState.ExitCode()
+}
+
+// The documents of a scope with 1 case and 9007199254740991 outcomes, and
+// tables with a short row.
+const (
+	wideScope    = `{"filter":null,"format":1,"inputs":{"form":"values","values":[0]},"kind":"function","outcomes":{"form":"int","max":9007199254740990,"min":0},"type":"scope"}`
+	wideShortRow = `{"clauses":[{"about":"value","name":"short row","rows":["01"]}],"format":1,"scope":"e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db","type":"function-tables"}`
+	wideCoverage = `{"format":1,"open":"0","tables":"2cd9638c23b7438426b7d832d3730a897b6e18721cdaf3353eb5314058d6ecf2","type":"coverage"}`
+)
+
+func TestBuiltProgram(t *testing.T) {
+	sc, tb, cov := writeDocs(t, scopeText, tablesText, coverageText)
+	wideSc, wideTb, wideCov := writeDocs(t, wideScope, wideShortRow, wideCoverage)
+	dir := filepath.Join(t.TempDir(), "store")
+	tests := []struct {
+		name   string
+		stdin  string
+		args   []string
+		status int
+		check  func(out string) bool
+	}{
+		{"version", "", []string{"version"}, 0,
+			func(out string) bool { return strings.Contains(out, `"version":"0.1.0-dev"`) }},
+		{"judge on the stream of section 13.7", stream(t), []string{"judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-bytes", "204"}, 0,
+			func(out string) bool { return len(out) == 1774 && shaOf(out) == outputSHA }},
+		{"judge with a byte limit of 0", "", []string{"judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-bytes", "0"}, 2,
+			func(out string) bool { return out == usage && len(out) == 20 }},
+		{"judge on tables with a short row", "", []string{"judge", "--scope", wideSc, "--tables", wideTb, "--coverage", wideCov, "--max-pairs", "9007199254740991"}, 2,
+			func(out string) bool { return out == `{"document":"tables","problem":"unusable"}`+"\n" }},
+		{"store init", "", []string{"store", "init", "--store", dir, "--kind", "experiment"}, 0,
+			func(out string) bool { return strings.HasSuffix(out, `","kind":"experiment"}`+"\n") }},
+		{"store check", "", []string{"store", "check", "--store", dir}, 0,
+			func(out string) bool { return out == newStoreRecord }},
+		{"no command", "", nil, 2,
+			func(out string) bool { return out == usage }},
+	}
+	for _, tt := range tests {
+		out, status := runBuilt(t, tt.stdin, tt.args...)
+		if status != tt.status || !tt.check(out) {
+			t.Fatalf("%s: status %d, output %q", tt.name, status, out)
+		}
 	}
 }

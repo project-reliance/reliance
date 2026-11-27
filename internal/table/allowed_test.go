@@ -1,6 +1,10 @@
 package table
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestAllowedCountTwoClauses(t *testing.T) {
 	d := dedup(t)
@@ -47,6 +51,37 @@ func TestSameAllowed(t *testing.T) {
 	withError := mustTables(t, d.withError, d.scope)
 	if SameAllowed(first, withError, 0) || !SameAllowed(first, withError, 1) {
 		t.Fatal("an allowed error does not count")
+	}
+}
+
+// Over the wide scope, tables with only an error clause allow every value,
+// so SameAllowed needs only the error permissions and must not walk the
+// 9007199254740991 outcomes.
+func TestSameAllowedWithoutValueClauses(t *testing.T) {
+	sc := wideScope(t)
+	never := mustTables(t, decodeText(t, wideErrorOnlyText), sc)
+	renamed := mustTables(t, decodeText(t, strings.Replace(wideErrorOnlyText, "never an error", "no error", 1)), sc)
+	always := mustTables(t, decodeText(t, strings.Replace(wideErrorOnlyText, `"cases":"0"`, `"cases":"1"`, 1)), sc)
+	tests := []struct {
+		name string
+		a, b *FunctionTables
+		want bool
+	}{
+		{"the same tables", never, never, true},
+		{"error clauses that agree", never, renamed, true},
+		{"error clauses that differ", never, always, false},
+	}
+	for _, tt := range tests {
+		done := make(chan bool, 1)
+		go func() { done <- SameAllowed(tt.a, tt.b, 0) }()
+		select {
+		case got := <-done:
+			if got != tt.want {
+				t.Fatalf("%s: SameAllowed gives %v", tt.name, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: SameAllowed did not end within 5 seconds", tt.name)
+		}
 	}
 }
 

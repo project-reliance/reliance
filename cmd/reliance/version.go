@@ -3,7 +3,7 @@ package main
 import (
 	"io"
 	"runtime"
-	"runtime/debug"
+	"strings"
 
 	"reliance/internal/format"
 )
@@ -11,40 +11,31 @@ import (
 // gateVersion is the version of the gate.
 const gateVersion = "0.1.0-dev"
 
+// revision is the stamp of the source that the gate was built from. The
+// build sets it at link time from scripts/revision.sh. A build without a
+// stamp keeps unknown.
+var revision = "unknown"
+
 func runVersion(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 0 {
 		return usageProblem(stdout, stderr, "version")
 	}
-	var settings []debug.BuildSetting
-	if info, ok := debug.ReadBuildInfo(); ok {
-		settings = info.Settings
-	}
-	return emit(stdout, stderr, versionRecord(runtime.Version(), settings), exitDone)
+	return emit(stdout, stderr, versionRecord(runtime.Version(), revision), exitDone)
 }
 
 // versionRecord gives the record of docs/interface.md section 3.1. The
-// revision is the recorded commit, with +dirty when the source held
-// changes, or unknown when the build recorded no commit of 40 hex digits.
-func versionRecord(goVersion string, settings []debug.BuildSetting) format.Value {
-	revision, modified := "", false
-	for _, s := range settings {
-		switch s.Key {
-		case "vcs.revision":
-			revision = s.Value
-		case "vcs.modified":
-			modified = s.Value == "true"
-		}
-	}
-	if !isLowerHex40(revision) {
-		revision = "unknown"
-	} else if modified {
-		revision += "+dirty"
+// revision is the stamp when it is 40 lowercase hex digits, with or without
+// +dirty, and unknown in every other case.
+func versionRecord(goVersion, stamp string) format.Value {
+	shown := "unknown"
+	if isLowerHex40(strings.TrimSuffix(stamp, "+dirty")) {
+		shown = stamp
 	}
 	return format.MustRecord(
 		format.Field{Key: "format", Value: format.MustInt(1)},
 		format.Field{Key: "go", Value: textValue(goVersion)},
 		format.Field{Key: "interpreter", Value: format.MustString("none")},
-		format.Field{Key: "revision", Value: format.MustString(revision)},
+		format.Field{Key: "revision", Value: format.MustString(shown)},
 		format.Field{Key: "version", Value: format.MustString(gateVersion)},
 	)
 }

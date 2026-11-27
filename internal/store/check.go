@@ -5,9 +5,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // The five reasons of a fault.
@@ -40,12 +40,12 @@ var layoutNames = map[string]bool{
 // Check walks the whole store (section 3.3). An error means the walk could not be completed.
 //
 // The walk starts from the directories that Open tested, and it looks at
-// every entry without following a symbolic link. It does not look inside
-// cache and tmp. It takes no lock and changes nothing.
+// every entry without following a symbolic link. It never opens lock,
+// cache or tmp. It takes no lock and changes nothing.
 func (s *Store) Check() (Report, error) {
 	r := Report{Faults: []Fault{}}
 
-	names, err := listNames(s.root, "the store directory")
+	names, err := listNames(s.top, "the store directory")
 	if err != nil {
 		return Report{}, err
 	}
@@ -57,7 +57,7 @@ func (s *Store) Check() (Report, error) {
 
 	for _, d := range []struct {
 		name string
-		dir  *os.Root
+		dir  *entry
 	}{{"lines", s.lines}, {"counts", s.counts}} {
 		names, err := listNames(d.dir, d.name)
 		if err != nil {
@@ -94,20 +94,16 @@ func (s *Store) checkObjectDir(r *Report, name string) error {
 		r.add(where, reasonUnexpected)
 		return nil
 	}
-	fi, err := s.objects.Lstat(name)
+	dir, err := openHandle(s.objects.fd, name)
 	if err != nil {
 		return fmt.Errorf("look at %s: %w", where, err)
 	}
-	if !fi.IsDir() {
+	defer dir.close()
+	if !dir.isDir() {
 		r.add(where, reasonWrongKind)
 		return nil
 	}
-	dir, st, err := openDirEntry(s.objects, name)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", where, err)
-	}
-	defer dir.Close()
-	if !entrySafe(st, s.user, noWrite) {
+	if !dir.safe(s.user, noWrite) {
 		r.add(where, reasonOpen)
 	}
 
@@ -121,26 +117,37 @@ func (s *Store) checkObjectDir(r *Report, name string) error {
 			r.add(fileWhere, reasonUnexpected)
 			continue
 		}
-		fi, err := dir.Lstat(rest)
-		if err != nil {
-			return fmt.Errorf("look at %s: %w", fileWhere, err)
-		}
-		if !fi.Mode().IsRegular() {
-			r.add(fileWhere, reasonWrongKind)
-			continue
-		}
-		r.Objects++
-		f, st, err := openFileEntry(dir, rest, os.O_RDONLY)
-		if err != nil {
-			return fmt.Errorf("open %s: %w", fileWhere, err)
-		}
-		faults, err := objectFaults(f, name+rest, fileWhere, st.Size(), entrySafe(st, s.user, noWrite))
-		f.Close()
-		if err != nil {
+		if err := s.checkObjectFile(r, dir, name+rest, fileWhere); err != nil {
 			return err
 		}
-		r.Faults = append(r.Faults, faults...)
 	}
+	return nil
+}
+
+// checkObjectFile checks the entry of the object hash in the handle dir of
+// its directory of two digits.
+func (s *Store) checkObjectFile(r *Report, dir *entry, hash, where string) error {
+	rest := hash[2:]
+	h, err := openHandle(dir.fd, rest)
+	if err != nil {
+		return fmt.Errorf("look at %s: %w", where, err)
+	}
+	defer h.close()
+	if !h.isRegular() {
+		r.add(where, reasonWrongKind)
+		return nil
+	}
+	r.Objects++
+	f, err := openFileContent(dir.fd, rest, h, syscall.O_RDONLY)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", where, err)
+	}
+	defer f.close()
+	faults, err := objectFaults(fdReader(f.fd), hash, where, f.st.Size, f.safe(s.user, noWrite))
+	if err != nil {
+		return err
+	}
+	r.Faults = append(r.Faults, faults...)
 	return nil
 }
 
@@ -171,14 +178,14 @@ func objectFaults(f io.Reader, hash, where string, size int64, safe bool) ([]Fau
 	return faults, nil
 }
 
-// listNames lists the names in the open directory r.
-func listNames(r *os.Root, what string) ([]string, error) {
-	d, err := r.Open(".")
+// listNames lists the names in the directory handle h through its content.
+func listNames(h *entry, what string) ([]string, error) {
+	fd, err := openDirContent(h)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", what, err)
+		return nil, fmt.Errorf("list %s: %w", what, err)
 	}
-	defer d.Close()
-	names, err := d.Readdirnames(-1)
+	defer syscall.Close(fd)
+	names, err := readNames(fd)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", what, err)
 	}

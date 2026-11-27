@@ -17,5 +17,8 @@ gate:
 	go build ./...
 	$(MAKE) build
 
+# The revision stamp comes from the source of this module (scripts/revision.sh),
+# not from what the toolchain would record, and it is taken before the build
+# writes its output.
 build:
-	CGO_ENABLED=0 go build -trimpath -o bin/reliance ./cmd/reliance
+	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-X main.revision=$$(sh scripts/revision.sh)" -o bin/reliance ./cmd/reliance

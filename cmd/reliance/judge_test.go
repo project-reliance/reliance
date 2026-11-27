@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The documents and the stream of section 13.7.
@@ -148,6 +154,167 @@ func TestJudgeEveryLimit(t *testing.T) {
 	expect(t, "a combination limit of 1", runArgs(strings.NewReader(""), args...), "", 0)
 	got = runArgs(strings.NewReader(""), "judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-bytes", "110")
 	expect(t, "a byte limit of 110", got, `{"document":"scope","problem":"unusable"}`+"\n", 2)
+}
+
+const acceptedP = `{"clauses":[{"name":"gives an outcome","status":"established"},{"name":"gives the opposite","status":"established"}],"covered":2,"table":"5b4c1f59e9685eeb3068bc014969223a4ae314688dd26f3e0d33117fac141c94","verdict":"accepted"}` + "\n"
+
+func TestJudgeLargestDepth(t *testing.T) {
+	sc, tb, cov := writeDocs(t, scopeText, tablesText, coverageText)
+	got := runArgs(strings.NewReader(artifactP), "judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-depth", "10000")
+	expect(t, "a depth limit of 10000", got, acceptedP, 0)
+
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	in := &readCounter{}
+	var out, errs bytes.Buffer
+	status := run([]string{"judge", "--scope", missing, "--tables", tb, "--coverage", cov, "--max-depth", "10001"}, in, &out, &errs)
+	if status != 2 || out.String() != usage || in.reads != 0 {
+		t.Fatalf("a depth limit of 10001: status %d, output %q, %d reads", status, out.String(), in.reads)
+	}
+}
+
+func TestJudgeLimitOutOfRange(t *testing.T) {
+	_, tb, cov := writeDocs(t, scopeText, tablesText, coverageText)
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	tests := []struct {
+		name, value, line string
+	}{
+		{"--max-depth", "10001", "reliance judge: --max-depth takes a whole number from 1 to 10000"},
+		{"--max-depth", "0", "reliance judge: --max-depth takes a whole number from 1 to 10000"},
+		{"--max-bytes", "0", "reliance judge: --max-bytes takes a whole number from 1 to 9007199254740991"},
+		{"--max-pairs", "9007199254740992", "reliance judge: --max-pairs takes a whole number from 1 to 9007199254740991"},
+		{"--max-cases", "01", "reliance judge: --max-cases takes a whole number from 1 to 9007199254740991"},
+		{"--max-elements", "abc", "reliance judge: --max-elements takes a whole number from 1 to 9007199254740991"},
+	}
+	for _, tt := range tests {
+		args := []string{"judge", "--scope", missing, "--tables", tb, "--coverage", cov, tt.name, tt.value}
+		in := &readCounter{}
+		var out, errs bytes.Buffer
+		status := run(args, in, &out, &errs)
+		if status != 2 || out.String() != usage || errs.String() != tt.line+"\n" || in.reads != 0 {
+			t.Fatalf("%s %s: status %d, output %q, stderr %q, %d reads", tt.name, tt.value, status, out.String(), errs.String(), in.reads)
+		}
+		if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+			t.Fatalf("%s %s: the scope file exists: %v", tt.name, tt.value, err)
+		}
+	}
+}
+
+// readLine reads one line from lines, or fails the test when none comes
+// within 10 seconds.
+func readLine(t *testing.T, lines <-chan string, what string) string {
+	t.Helper()
+	select {
+	case l, ok := <-lines:
+		if !ok {
+			t.Fatalf("%s: the output ended", what)
+		}
+		return l
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s: no complete line within 10 seconds", what)
+	}
+	return ""
+}
+
+func TestJudgeAnswersEachLine(t *testing.T) {
+	input := strings.SplitAfter(stream(t), "\n")
+	expectAnswers(t, []string{input[0], input[1]})
+}
+
+// A complete line and the first bytes of the next one in one write must
+// still get the verdict of the complete line before the program waits.
+func TestJudgeAnswersALineFollowedByAPart(t *testing.T) {
+	input := strings.SplitAfter(stream(t), "\n")
+	expectAnswers(t, []string{input[0] + input[1][:10], input[1][10:]})
+}
+
+// expectAnswers runs judge on the files of section 13.7 with both streams
+// as pipes. It writes each item of writes with one write call, keeps the
+// input open, and then reads one verdict, which must be that of P. At the
+// end it closes the input and expects no more output and exit status 0.
+func expectAnswers(t *testing.T, writes []string) {
+	t.Helper()
+	path, err := builtProgram()
+	if err != nil {
+		t.Fatalf("build the program: %v", err)
+	}
+	sc, tb, cov := writeDocs(t, scopeText, tablesText, coverageText)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-bytes", "204")
+	cmd.Stderr = &cappedBuffer{cap: 1 << 20}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The buffer lets the reader end even when the test stops early.
+	lines := make(chan string, 16)
+	go func() {
+		defer close(lines)
+		r := bufio.NewReader(stdout)
+		for {
+			l, err := r.ReadString('\n')
+			if err != nil {
+				if l != "" {
+					lines <- l
+				}
+				return
+			}
+			lines <- l
+		}
+	}()
+	for i, w := range writes {
+		if _, err := io.WriteString(stdin, w); err != nil {
+			t.Fatal(err)
+		}
+		what := "the verdict after write " + strconv.Itoa(i+1)
+		if got := readLine(t, lines, what); got != acceptedP {
+			t.Fatalf("%s: %q", what, got)
+		}
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if l, ok := <-lines; ok {
+		t.Fatalf("more output after the input ended: %q", l)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the program ended with %v", err)
+	}
+	if status := cmd.ProcessState.ExitCode(); status != 0 {
+		t.Fatalf("exit status %d", status)
+	}
+}
+
+// nestedP gives P with a list nested d deep in place of its second value.
+func nestedP(d int) string {
+	nested := strings.Repeat("[", d) + strings.Repeat("]", d)
+	return `{"format":1,"outcomes":[{"kind":"value","value":true},{"kind":"value","value":` + nested + `}],"scope":"` + scopeHash + `","type":"function-artifact-table"}`
+}
+
+func TestJudgeDeepLines(t *testing.T) {
+	sc, tb, cov := writeDocs(t, scopeText, tablesText, coverageText)
+	line1, line2 := nestedP(9997), nestedP(9998)
+	if len(line1) != 20183 || len(line2) != 20185 {
+		t.Fatalf("lines of %d and %d bytes", len(line1), len(line2))
+	}
+	input := line1 + "\n" + line2 + "\n"
+	if len(input) != 40370 || shaOf(input) != "613d99ddfa48fca462675e083edcd111ff80f6548439e288b4ea96d320063847" {
+		t.Fatalf("input of %d bytes, SHA-256 %s", len(input), shaOf(input))
+	}
+	got := runArgs(strings.NewReader(input), "judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-depth", "10000")
+	want := `{"clauses":[{"count":1,"first":1,"name":"gives an outcome","status":"refuted"},{"name":"gives the opposite","status":"established"}],"covered":2,"table":"b4aef77192cc21593d1a7b45ab062096f4a27d1606b245e905c441308084f5c8","verdict":"rejected"}` + "\n" +
+		`{"verdict":"malformed"}` + "\n"
+	expect(t, "lines nested 9,997 and 9,998 deep", got, want, 0)
+	if len(got.out) != 266 || shaOf(got.out) != "c48810d8024d61d214773de61d434d12b0b800dc8a8f593b28cbba0c6ce33d99" {
+		t.Fatalf("output of %d bytes, SHA-256 %s", len(got.out), shaOf(got.out))
+	}
 }
 
 func TestJudgeLongInput(t *testing.T) {

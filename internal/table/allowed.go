@@ -27,6 +27,11 @@ func SameAllowed(a, b *FunctionTables, i int) bool {
 	if a.AllowsError(i) != b.AllowsError(i) {
 		return false
 	}
+	// Tables without a value clause allow every value, and the outcome
+	// scope can hold 9007199254740991 values, so no bits are compared.
+	if a.values == nil && b.values == nil {
+		return true
+	}
 	start, end := i*a.m, (i+1)*a.m
 	for s := start; s < end; s += 64 {
 		n := min(64, end-s)

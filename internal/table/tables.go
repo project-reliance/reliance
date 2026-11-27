@@ -135,7 +135,9 @@ func (t *FunctionTables) readClause(v format.Value, path string) (clause, error)
 	if len(rows) != t.n {
 		return clause{}, docError("S6", f.Path("rows"), "the clause has %d rows, not one for each of the %d cases", len(rows), t.n)
 	}
-	c := clause{name: name, bits: make([]uint64, wordsFor(t.n*t.m))}
+	// First test the length of every row. Only then is the document known
+	// to hold N * M bytes of rows, so the bits that follow are sized by
+	// what was read and never by a number alone.
 	for i, row := range rows {
 		s, ok := row.AsString()
 		at := itemPath(f.Path("rows"), i)
@@ -145,6 +147,11 @@ func (t *FunctionTables) readClause(v format.Value, path string) (clause, error)
 		if len(s) != t.m {
 			return clause{}, docError("S6", at, "the row has %d bits, not one for each of the %d outcomes", len(s), t.m)
 		}
+	}
+	c := clause{name: name, bits: make([]uint64, wordsFor(t.n*t.m))}
+	for i, row := range rows {
+		s, _ := row.AsString()
+		at := itemPath(f.Path("rows"), i)
 		base := i * t.m
 		for j := 0; j < len(s); j++ {
 			switch s[j] {

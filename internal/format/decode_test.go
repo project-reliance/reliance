@@ -333,8 +333,9 @@ func TestDecodeDeepInputRejected(t *testing.T) {
 	in := []byte(strings.Repeat("[", 200_000))
 	expectRule(t, in, DefaultLimits(), "D9")
 	lim := DefaultLimits()
-	lim.MaxDepth = 400_000
-	expectRule(t, in, lim, "D4")
+	lim.MaxDepth = LargestDepth
+	expectRule(t, in, lim, "D9")
+	expectRule(t, in[:LargestDepth], lim, "D4")
 }
 
 func fuzzSeeds() [][]byte {

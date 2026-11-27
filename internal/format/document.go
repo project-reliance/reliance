@@ -59,30 +59,39 @@ func ReadRecord(v Value, path string, names ...string) (*Fields, error) {
 	return &Fields{rec: v, path: path}, nil
 }
 
+// CheckDocumentType checks the rules S1 to S3 for a document of the type
+// wantType, and nothing else. The other fields are not looked at.
+func CheckDocumentType(v Value, wantType string) error {
+	if v.Kind() != KindRecord {
+		return docError("S1", "", "a document is a record")
+	}
+	format, ok := v.Get("format")
+	if !ok {
+		return docError("S2", "format", "the field \"format\" is missing")
+	}
+	if n, isInt := format.AsInt(); !isInt || n != 1 {
+		return docError("S2", "format", "the format is not the number 1")
+	}
+	typ, ok := v.Get("type")
+	if !ok {
+		return docError("S3", "type", "the field \"type\" is missing")
+	}
+	s, isString := typ.AsString()
+	if !isString {
+		return docError("S3", "type", "the type is not a string")
+	}
+	if s != wantType {
+		return docError("S3", "type", "the type is %q, not %q", s, wantType)
+	}
+	return nil
+}
+
 // ReadDocument checks the rules S1 to S3 for a document of the type
 // wantType, then S4 and S5 for its fields. Names lists the fields of the
 // type other than "format" and "type".
 func ReadDocument(v Value, wantType string, names ...string) (*Fields, error) {
-	if v.Kind() != KindRecord {
-		return nil, docError("S1", "", "a document is a record")
-	}
-	format, ok := v.Get("format")
-	if !ok {
-		return nil, docError("S2", "format", "the field \"format\" is missing")
-	}
-	if n, isInt := format.AsInt(); !isInt || n != 1 {
-		return nil, docError("S2", "format", "the format is not the number 1")
-	}
-	typ, ok := v.Get("type")
-	if !ok {
-		return nil, docError("S3", "type", "the field \"type\" is missing")
-	}
-	s, isString := typ.AsString()
-	if !isString {
-		return nil, docError("S3", "type", "the type is not a string")
-	}
-	if s != wantType {
-		return nil, docError("S3", "type", "the type is %q, not %q", s, wantType)
+	if err := CheckDocumentType(v, wantType); err != nil {
+		return nil, err
 	}
 	all := append([]string{"format", "type"}, names...)
 	return ReadRecord(v, "", all...)

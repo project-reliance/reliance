@@ -204,3 +204,63 @@ func TestTablesRejects(t *testing.T) {
 		expectRule(t, err, tt.rules...)
 	}
 }
+
+// A scope with 1 case and 9007199254740991 outcomes. N * M is at the
+// largest pair limit, far more bits than memory holds.
+const (
+	wideScopeText      = `{"filter":null,"format":1,"inputs":{"form":"values","values":[0]},"kind":"function","outcomes":{"form":"int","max":9007199254740990,"min":0},"type":"scope"}`
+	wideScopeHash      = "e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db"
+	wideShortRowText   = `{"clauses":[{"about":"value","name":"short row","rows":["01"]}],"format":1,"scope":"e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db","type":"function-tables"}`
+	wideErrorOnlyText  = `{"clauses":[{"about":"error","cases":"0","name":"never an error"}],"format":1,"scope":"e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db","type":"function-tables"}`
+	wideErrorOnlyHash  = "2cd9638c23b7438426b7d832d3730a897b6e18721cdaf3353eb5314058d6ecf2"
+	wideOutcomeCount   = 9007199254740991
+	wideScopeTextBytes = 156
+)
+
+func wideScope(t *testing.T) *scope.Function {
+	t.Helper()
+	sz := scope.DefaultSizes()
+	sz.MaxPairs = format.MaxInt
+	sc, err := scope.ParseFunction(decodeText(t, wideScopeText), sz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wideScopeText) != wideScopeTextBytes || sc.Hash() != wideScopeHash || sc.Cases() != 1 || sc.Outcomes() != wideOutcomeCount {
+		t.Fatalf("scope hash %s, %d cases, %d outcomes", sc.Hash(), sc.Cases(), sc.Outcomes())
+	}
+	return sc
+}
+
+// The rows are tested before their bits are sized, so a short row is a
+// rejection and not a request for more memory than exists.
+func TestRowsTestedBeforeBitsAreSized(t *testing.T) {
+	sc := wideScope(t)
+	if len(wideShortRowText) != 175 || len(wideErrorOnlyText) != 178 {
+		t.Fatalf("tables of %d and %d bytes", len(wideShortRowText), len(wideErrorOnlyText))
+	}
+	_, err := ParseFunctionTables(decodeText(t, wideShortRowText), sc)
+	expectRule(t, err, "S6")
+
+	tb, err := ParseFunctionTables(decodeText(t, wideErrorOnlyText), sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.Hash() != wideErrorOnlyHash {
+		t.Fatalf("hash %s", tb.Hash())
+	}
+	if !tb.AllowsValue(0, 5) || tb.AllowsError(0) || tb.AllowedCount(0) != wideOutcomeCount {
+		t.Fatalf("AllowsValue %v, AllowsError %v, AllowedCount %d", tb.AllowsValue(0, 5), tb.AllowsError(0), tb.AllowedCount(0))
+	}
+}
+
+func TestShortRowOfDedupTables(t *testing.T) {
+	d := dedup(t)
+	rows := make([]format.Value, 121)
+	for i := range rows {
+		rows[i] = str(strings.Repeat("1", 121))
+	}
+	rows[100] = str(strings.Repeat("1", 120))
+	c := format.MustRecord(field("name", str("c")), field("about", str("value")), field("rows", format.List(rows)))
+	_, err := ParseFunctionTables(tablesDoc(d.scope.Hash(), c), d.scope)
+	expectRule(t, err, "S6")
+}

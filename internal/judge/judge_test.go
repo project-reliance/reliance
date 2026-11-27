@@ -1,6 +1,7 @@
 package judge
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -307,6 +308,18 @@ func TestLimitOfZero(t *testing.T) {
 	}
 }
 
+func TestLimitOutsideRange(t *testing.T) {
+	deep := defaults()
+	deep.Limits.MaxDepth = format.LargestDepth + 1
+	for _, opt := range []Options{withBytes(0), withValueBytes(0), deep} {
+		got := judge(oppositeFiles(t), &noRead{}, opt)
+		expectResult(t, "a limit outside its range", got, `{"problem":"usage"}`+"\n", 2)
+		if got.diag != "judge: a limit is outside its range\n" {
+			t.Fatalf("diagnostics %q", got.diag)
+		}
+	}
+}
+
 func TestHandlerScope(t *testing.T) {
 	got := judge(files(t, doorScopeText, "", ""), &noRead{}, defaults())
 	expectResult(t, "a handler scope", got, `{"problem":"gate fault"}`+"\n", 5)
@@ -530,6 +543,200 @@ func buildDedup() *dedupFiles {
 			return gives(x)
 		})
 	return d
+}
+
+// A scope with 1 case and 9007199254740991 outcomes, at the largest pair
+// limit.
+const (
+	wideScope     = `{"filter":null,"format":1,"inputs":{"form":"values","values":[0]},"kind":"function","outcomes":{"form":"int","max":9007199254740990,"min":0},"type":"scope"}`
+	wideScopeHash = "e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db"
+	wideShortRow  = `{"clauses":[{"about":"value","name":"short row","rows":["01"]}],"format":1,"scope":"e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db","type":"function-tables"}`
+	wideErrorOnly = `{"clauses":[{"about":"error","cases":"0","name":"never an error"}],"format":1,"scope":"e87b6bac02a50017f6534060071e8caecc6da6bffdb6f32563f76bd524ca57db","type":"function-tables"}`
+	wideCoverage  = `{"format":1,"open":"0","tables":"2cd9638c23b7438426b7d832d3730a897b6e18721cdaf3353eb5314058d6ecf2","type":"coverage"}`
+	wideInputSHA  = "e5e3cac86af02801817a111e4243650bcfa381acc538ee32cfbd8593b95bda90"
+	wideOutputSHA = "c4ea8eb304ff8c4cfdb81805890d57ff784fb74e565075d226cbed5f03a7d7f4"
+)
+
+func widePairs() Options {
+	o := defaults()
+	o.Sizes.MaxPairs = format.MaxInt
+	return o
+}
+
+func TestWideScopeShortRow(t *testing.T) {
+	v, err := format.Decode([]byte(wideShortRow), format.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverage := `{"format":1,"open":"0","tables":"` + format.Hash(v) + `","type":"coverage"}`
+	expectUnusable(t, "a short row", files(t, wideScope, wideShortRow, coverage), widePairs(), tablesUnusable)
+}
+
+func TestWideScopeErrorClause(t *testing.T) {
+	outcomes := []string{
+		`{"kind":"value","value":5}`,
+		`{"kind":"value","value":9007199254740990}`,
+		`{"kind":"value","value":9007199254740991}`,
+		`{"kind":"error"}`,
+		`{"kind":"value","value":-1}`,
+		`{"kind":"value","value":true}`,
+	}
+	var in strings.Builder
+	for _, o := range outcomes {
+		in.WriteString(`{"format":1,"outcomes":[` + o + `],"scope":"` + wideScopeHash + `","type":"function-artifact-table"}` + "\n")
+	}
+	input := in.String()
+	if len(input) != 990 || sha([]byte(input)) != wideInputSHA {
+		t.Fatalf("input of %d bytes, SHA-256 %s", len(input), sha([]byte(input)))
+	}
+	got := judge(files(t, wideScope, wideErrorOnly, wideCoverage), strings.NewReader(input), widePairs())
+	if got.status != 0 || len(got.out) != 1396 || sha([]byte(got.out)) != wideOutputSHA {
+		t.Fatalf("status %d, output of %d bytes:\n%s%s", got.status, len(got.out), got.out, got.diag)
+	}
+	lines := strings.Split(strings.TrimSuffix(got.out, "\n"), "\n")
+	builtInRefuted := `{"count":1,"first":0,"name":"gives an outcome","status":"refuted"}`
+	errorRefuted := `{"count":1,"first":0,"name":"never an error","status":"refuted"}`
+	for i, l := range lines {
+		accepted := strings.HasSuffix(l, `"verdict":"accepted"}`)
+		switch i {
+		case 0, 1:
+			if !accepted {
+				t.Fatalf("line %d: %s", i+1, l)
+			}
+		case 2, 4, 5:
+			if accepted || !strings.Contains(l, builtInRefuted) {
+				t.Fatalf("line %d: %s", i+1, l)
+			}
+		case 3:
+			if accepted || !strings.Contains(l, errorRefuted) {
+				t.Fatalf("line %d: %s", i+1, l)
+			}
+		}
+	}
+	if len(lines) != 6 {
+		t.Fatalf("%d lines", len(lines))
+	}
+}
+
+// wholeReader gives its whole text in the first read and counts the reads
+// that gave bytes.
+type wholeReader struct {
+	text  []byte
+	reads int
+}
+
+func (w *wholeReader) Read(p []byte) (int, error) {
+	if len(w.text) == 0 {
+		return 0, io.EOF
+	}
+	if len(p) < len(w.text) {
+		return 0, errors.New("the read is too small for the whole text")
+	}
+	w.reads++
+	n := copy(p, w.text)
+	w.text = w.text[n:]
+	return n, nil
+}
+
+// countingWriter keeps what it is given and counts its calls.
+type countingWriter struct {
+	buf   bytes.Buffer
+	calls int
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.calls++
+	return c.buf.Write(p)
+}
+
+func TestStreamInOneRead(t *testing.T) {
+	paths := oppositeFiles(t)
+	src := &wholeReader{text: stream(t)}
+	// The read buffer of the judge holds one line at the byte limit 204,
+	// so a buffer of this size in front of the source makes the source
+	// give the whole stream in one read.
+	in := bufio.NewReaderSize(src, 4096)
+	var out, diag bytes.Buffer
+	status := Run(paths[0], paths[1], paths[2], in, &out, &diag, withBytes(204))
+	got := out.Bytes()
+	if status != 0 || len(got) != 1774 || sha(got) != "d80f6a6d79e2b772557abde29e5de32d2e637c5bcc978fddee84ec84d1167c6a" {
+		t.Fatalf("status %d, output of %d bytes:\n%s", status, len(got), got)
+	}
+	if src.reads != 1 {
+		t.Fatalf("the stream came in %d reads", src.reads)
+	}
+}
+
+// byteReader gives one byte for each read. Before each read it checks that
+// every complete line given so far has its verdict on standard output and,
+// when the line is malformed, its line on standard error.
+type byteReader struct {
+	t         *testing.T
+	text      []byte
+	lines     int
+	malformed map[int]bool
+	out       *countingWriter
+	diag      *countingWriter
+	failed    bool
+	ended     bool
+	lastWasLF bool
+}
+
+func (b *byteReader) Read(p []byte) (int, error) {
+	if b.failed {
+		return 0, errors.New("the reader stopped after a failed check")
+	}
+	if len(b.text) == 0 && !b.ended {
+		// The end of the input completes the last line when no line feed
+		// follows it.
+		b.ended = true
+		if !b.lastWasLF {
+			b.lines++
+		}
+		return 0, io.EOF
+	}
+	if got := bytes.Count(b.out.buf.Bytes(), []byte("\n")); got != b.lines {
+		b.failed = true
+		b.t.Errorf("after %d lines, %d verdicts were written before the next read", b.lines, got)
+	}
+	explained := 0
+	for k := range b.malformed {
+		if k <= b.lines {
+			explained++
+		}
+	}
+	if got := bytes.Count(b.diag.buf.Bytes(), []byte("\n")); got != explained {
+		b.failed = true
+		b.t.Errorf("after %d lines, %d lines for people were written before the next read, want %d", b.lines, got, explained)
+	}
+	if len(b.text) == 0 {
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	p[0] = b.text[0]
+	b.text = b.text[1:]
+	b.lastWasLF = p[0] == '\n'
+	if b.lastWasLF {
+		b.lines++
+	}
+	return 1, nil
+}
+
+func TestStreamOneByteAtATime(t *testing.T) {
+	paths := oppositeFiles(t)
+	out, diag := &countingWriter{}, &countingWriter{}
+	in := &byteReader{t: t, text: stream(t), out: out, diag: diag,
+		malformed: map[int]bool{3: true, 5: true, 8: true, 10: true, 11: true, 12: true}}
+	status := Run(paths[0], paths[1], paths[2], in, out, diag, withBytes(204))
+	got := out.buf.Bytes()
+	if status != 0 || len(got) != 1774 || sha(got) != "d80f6a6d79e2b772557abde29e5de32d2e637c5bcc978fddee84ec84d1167c6a" {
+		t.Fatalf("status %d, output of %d bytes:\n%s", status, len(got), got)
+	}
+	if out.calls < 13 {
+		t.Fatalf("the output went out in %d writes for 13 lines", out.calls)
+	}
 }
 
 func TestDedupArtifacts(t *testing.T) {

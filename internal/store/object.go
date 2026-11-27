@@ -7,8 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
+	"syscall"
 )
 
 // validName reports whether name is an object name: 64 characters, each
@@ -56,8 +55,13 @@ func (s *Store) Get(hash string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
-	return readObject(dir, s.user, hash)
+	defer dir.close()
+	data, file, err := s.readObject(dir, hash)
+	if err != nil {
+		return nil, err
+	}
+	file.close()
+	return data, nil
 }
 
 // Has tells whether Get would succeed.
@@ -66,50 +70,85 @@ func (s *Store) Has(hash string) bool {
 	return err == nil
 }
 
-// openObjectDir opens the directory of two digits for the object hash
-// from the open directory objects, and tests it as step 2 of reading
-// requires.
-func (s *Store) openObjectDir(hash string) (*os.Root, error) {
-	dir, fi, err := openDirEntry(s.objects, hash[:2])
-	if err != nil {
-		return nil, entryProblem(err, ErrEvidenceMissing, "directory "+hash[:2])
+// openObjectDir opens the handle of the directory of two digits for the
+// object hash from the handle of objects, and tests it as step 2 of
+// reading requires. An absent directory gives an error that wraps both
+// ErrEvidenceMissing and errAbsent.
+func (s *Store) openObjectDir(hash string) (*entry, error) {
+	dd := hash[:2]
+	dir, err := openHandle(s.objects.fd, dd)
+	switch {
+	case errors.Is(err, errAbsent):
+		return nil, fmt.Errorf("%w: directory %w", ErrEvidenceMissing, err)
+	case err != nil:
+		return nil, err
 	}
-	if !entrySafe(fi, s.user, noWrite) {
-		dir.Close()
-		return nil, fmt.Errorf("%w: directory %s is open to others", ErrEvidenceMissing, hash[:2])
+	if !dir.isDir() {
+		dir.close()
+		return nil, fmt.Errorf("%w: %s is not a directory", ErrEvidenceMissing, dd)
+	}
+	if !dir.safe(s.user, noWrite) {
+		dir.close()
+		return nil, fmt.Errorf("%w: directory %s is open to others", ErrEvidenceMissing, dd)
 	}
 	return dir, nil
 }
 
-// readObject reads the object hash from its open directory of two digits.
-// It uses exactly the bytes it read, and it reads at most one byte more
-// than the size limit.
-func readObject(dir *os.Root, user uint32, hash string) ([]byte, error) {
-	f, fi, err := openFileEntry(dir, hash[2:], os.O_RDONLY)
-	if err != nil {
-		return nil, entryProblem(err, ErrEvidenceMissing, "object "+hash)
+// readObject reads the object hash from the handle of its directory of
+// two digits. It tests the file on its handle, opens its content, tests
+// it again, and reads at most one byte more than the size limit. It uses
+// exactly the bytes it read. It gives the open file too, so that the
+// caller can flush it. An absent file gives an error that wraps both
+// ErrEvidenceMissing and errAbsent.
+func (s *Store) readObject(dir *entry, hash string) ([]byte, *entry, error) {
+	rest := hash[2:]
+	h, err := openHandle(dir.fd, rest)
+	switch {
+	case errors.Is(err, errAbsent):
+		return nil, nil, fmt.Errorf("%w: object %w", ErrEvidenceMissing, err)
+	case err != nil:
+		return nil, nil, err
 	}
-	defer f.Close()
-	if !entrySafe(fi, user, noWrite) {
-		return nil, missing(hash, "is open to others")
+	defer h.close()
+	if !h.isRegular() {
+		return nil, nil, missing(hash, "is not a regular file")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxObjectBytes+1))
+	if !h.safe(s.user, noWrite) {
+		return nil, nil, missing(hash, "is open to others")
+	}
+	f, err := openFileContent(dir.fd, rest, h, syscall.O_RDONLY)
+	switch {
+	case errors.Is(err, errChanged):
+		return nil, nil, missing(hash, err.Error())
+	case err != nil:
+		return nil, nil, err
+	}
+	fail := func(err error) ([]byte, *entry, error) {
+		f.close()
+		return nil, nil, err
+	}
+	if !f.safe(s.user, noWrite) {
+		return fail(missing(hash, "is open to others"))
+	}
+	data, err := io.ReadAll(io.LimitReader(fdReader(f.fd), MaxObjectBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read object %s: %w", hash, err)
+		return fail(fmt.Errorf("read object %s: %w", hash, err))
 	}
 	if tooLarge(int64(len(data))) {
-		return nil, missing(hash, "is too large")
+		return fail(missing(hash, "is too large"))
 	}
 	if hashOf(data) != hash {
-		return nil, missing(hash, "does not match its name")
+		return fail(missing(hash, "does not match its name"))
 	}
-	return data, nil
+	return data, f, nil
 }
 
 // Put stores data as an object and gives its name. It needs the lock: without it the error wraps ErrNotLocked.
 //
 // Put never writes over an object. An object that is there already is
 // read as Get reads it, and a failure of that read is the failure of Put.
+// Put gives no error only after the bytes of the object, its directory of
+// two digits and objects are flushed, also when the object was there.
 func (s *Store) Put(data []byte) (hash string, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -120,151 +159,141 @@ func (s *Store) Put(data []byte) (hash string, err error) {
 		return "", fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
 	}
 	hash = hashOf(data)
-	dd, rest := hash[:2], hash[2:]
 
 	// Step 1: an object that is there already is read and not written.
-	var dir *os.Root
-	_, err = s.objects.Lstat(dd)
+	dir, err := s.openObjectDir(hash)
 	switch {
-	case err == nil:
-		dir, err = s.openObjectDir(hash)
-		if err != nil {
-			return "", err
-		}
-		defer dir.Close()
-		_, err = dir.Lstat(rest)
+	case errors.Is(err, errAbsent):
+		dir = nil
+	case err != nil:
+		return "", err
+	default:
+		defer dir.close()
+		_, file, err := s.readObject(dir, hash)
 		if err == nil {
-			if _, err := readObject(dir, s.user, hash); err != nil {
+			// An earlier call may have stopped before it flushed this
+			// object and its names. Flush them now, so that nothing can
+			// name an object that a loss of power can still take away.
+			defer file.close()
+			if err := s.flushObject(file, dir, hash); err != nil {
 				return "", err
 			}
 			return hash, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("look at object %s: %w", hash, err)
+		if !errors.Is(err, errAbsent) {
+			return "", err
 		}
-	case !errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("look at directory %s: %w", dd, err)
 	}
 
 	// Step 2: write the bytes to a new file in tmp and flush it.
-	tmpName, tmpInfo, err := s.writeTemp(data)
+	tmpName, err := s.writeTemp(data)
 	if err != nil {
 		return "", err
 	}
-	removed := false
+	inTmp := true
 	defer func() {
-		if !removed {
-			s.tmp.Remove(tmpName)
+		if inTmp {
+			unlinkAt(s.tmp.fd, tmpName)
 		}
 	}()
 
 	// Step 3: make the directory of two digits if it is absent.
-	madeDir := false
 	if dir == nil {
-		err := s.objects.Mkdir(dd, 0o700)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
-			return "", fmt.Errorf("make directory %s: %w", dd, err)
-		}
-		madeDir = err == nil
-		dir, err = s.openObjectDir(hash)
+		dir, err = s.makeObjectDir(hash)
 		if err != nil {
 			return "", err
 		}
-		defer dir.Close()
-		if madeDir {
-			// The mode of a new entry depends on the umask. Set it exactly.
-			if err := chmodRoot(dir, 0o700); err != nil {
-				return "", err
-			}
-		}
+		defer dir.close()
 	}
 
-	// Step 4: put the file in place. Link fails when the name exists.
-	err = s.root.Link("tmp/"+tmpName, "objects/"+dd+"/"+rest)
-	if errors.Is(err, fs.ErrExist) {
+	// Step 4: put the file in place in one step.
+	err = placeFile(s.tmp.fd, tmpName, dir.fd, hash[2:])
+	if errors.Is(err, syscall.EEXIST) {
 		// Another writer put the same object in place first.
-		if _, err := readObject(dir, s.user, hash); err != nil {
+		inTmp = false
+		if err := unlinkAt(s.tmp.fd, tmpName); err != nil {
 			return "", err
 		}
-		return hash, nil
+		_, file, err := s.readObject(dir, hash)
+		if err != nil {
+			return "", err
+		}
+		defer file.close()
+		if err := s.flushObject(file, dir, hash); err != nil {
+			return "", err
+		}
+		return hash, flushDir(s.tmp, "tmp")
 	}
 	if err != nil {
-		return "", fmt.Errorf("put object %s in place: %w", hash, err)
+		return "", err
 	}
-	// Link reaches both names from the store directory. Make sure that the
-	// new name is in the directory that passed the test, and that it is
-	// the file that was written.
-	placed, err := dir.Lstat(rest)
-	if err != nil {
-		return "", fmt.Errorf("look at object %s: %w", hash, err)
-	}
-	if !os.SameFile(placed, tmpInfo) {
-		return "", fmt.Errorf("object %s is not the file that was written", hash)
-	}
+	inTmp = false
 
-	// Step 5: remove the file from tmp and flush the directories.
-	removed = true
-	if err := s.tmp.Remove(tmpName); err != nil {
-		return "", fmt.Errorf("remove %s from tmp: %w", tmpName, err)
-	}
-	if err := syncRoot(dir); err != nil {
+	// Step 5: flush the names of the new object and tmp. The bytes were
+	// flushed in tmp.
+	if err := s.flushNames(dir, hash); err != nil {
 		return "", err
 	}
-	if madeDir {
-		if err := syncRoot(s.objects); err != nil {
-			return "", err
-		}
+	return hash, flushDir(s.tmp, "tmp")
+}
+
+// flushObject flushes an object that is there through the descriptor it
+// was read from, and then its names.
+func (s *Store) flushObject(file, dir *entry, hash string) error {
+	if err := flush(file.fd); err != nil {
+		return fmt.Errorf("flush object %s: %w", hash, err)
 	}
-	if err := syncRoot(s.tmp); err != nil {
-		return "", err
+	return s.flushNames(dir, hash)
+}
+
+// flushNames flushes the directory of two digits of the object hash and
+// objects, which hold its names.
+func (s *Store) flushNames(dir *entry, hash string) error {
+	if err := flushDir(dir, "directory "+hash[:2]); err != nil {
+		return err
 	}
-	return hash, nil
+	return flushDir(s.objects, "objects")
+}
+
+// makeObjectDir makes the directory of two digits for hash by rule 7, or
+// opens it when another Put of this Store made it first.
+func (s *Store) makeObjectDir(hash string) (*entry, error) {
+	s.makeMu.Lock()
+	defer s.makeMu.Unlock()
+	dir, err := makeDirAt(s.objects.fd, hash[:2], s.user)
+	if err == nil {
+		return dir, nil
+	}
+	if !errors.Is(err, syscall.EEXIST) {
+		return nil, err
+	}
+	return s.openObjectDir(hash)
 }
 
 // writeTemp writes data to a new file in tmp, flushes it, and gives its
-// name and a description of the written file.
-func (s *Store) writeTemp(data []byte) (string, fs.FileInfo, error) {
+// name.
+func (s *Store) writeTemp(data []byte) (string, error) {
 	var b [16]byte
 	rand.Read(b[:])
 	name := hex.EncodeToString(b[:])
-	f, err := s.tmp.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	fd, err := createFile(s.tmp.fd, name)
 	if err != nil {
-		return "", nil, fmt.Errorf("make a file in tmp: %w", err)
+		return "", fmt.Errorf("make a file in tmp: %w", err)
 	}
-	fail := func(what string, err error) (string, fs.FileInfo, error) {
-		f.Close()
-		s.tmp.Remove(name)
-		return "", nil, fmt.Errorf("%s %s in tmp: %w", what, name, err)
+	fail := func(what string, err error) (string, error) {
+		syscall.Close(fd)
+		unlinkAt(s.tmp.fd, name)
+		return "", fmt.Errorf("%s %s in tmp: %w", what, name, err)
 	}
-	if err := f.Chmod(0o600); err != nil {
-		return fail("set the mode of", err)
-	}
-	if _, err := f.Write(data); err != nil {
+	if err := writeAll(fd, data); err != nil {
 		return fail("write", err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := flush(fd); err != nil {
 		return fail("flush", err)
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return fail("look at", err)
+	if err := syscall.Close(fd); err != nil {
+		unlinkAt(s.tmp.fd, name)
+		return "", fmt.Errorf("close %s in tmp: %w", name, err)
 	}
-	if err := f.Close(); err != nil {
-		s.tmp.Remove(name)
-		return "", nil, fmt.Errorf("close %s in tmp: %w", name, err)
-	}
-	return name, fi, nil
-}
-
-// chmodRoot sets the mode of the open directory r.
-func chmodRoot(r *os.Root, mode fs.FileMode) error {
-	d, err := r.Open(".")
-	if err != nil {
-		return fmt.Errorf("open %s: %w", r.Name(), err)
-	}
-	defer d.Close()
-	if err := d.Chmod(mode); err != nil {
-		return fmt.Errorf("set the mode of %s: %w", r.Name(), err)
-	}
-	return nil
+	return name, nil
 }

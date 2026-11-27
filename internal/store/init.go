@@ -3,8 +3,6 @@ package store
 import (
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"syscall"
 	"time"
@@ -28,186 +26,205 @@ func Init(dir string, kind Kind, now time.Time) error {
 	if _, ok := ParseTime(created); !ok {
 		return fmt.Errorf("the time %v has no year from 1 to 9999", now)
 	}
+	user := uint32(os.Geteuid())
 
 	// Step 1: make the directory, or use an empty one of the user.
-	existed, err := makeStoreDir(clean)
+	top, err := makeStoreDir(clean, user)
 	if err != nil {
 		return err
 	}
-	root, info, err := openStoreDir(clean)
+	defer top.close()
+	topContent, err := openDirContent(top)
 	if err != nil {
-		return entryProblem(err, ErrCannotMake, clean)
+		return fmt.Errorf("the store directory: %w", err)
 	}
-	defer root.Close()
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("%w: %s belongs to another user", ErrCannotMake, clean)
-	}
-	top, err := root.Open(".")
-	if err != nil {
-		return fmt.Errorf("open the store directory: %w", err)
-	}
-	defer top.Close()
-	if existed {
-		names, err := top.Readdirnames(1)
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("list the store directory: %w", err)
-		}
-		if len(names) > 0 {
-			return fmt.Errorf("%w: %s is not empty", ErrCannotMake, clean)
-		}
-	}
-	if err := top.Chmod(0o700); err != nil {
-		return fmt.Errorf("set the mode of the store directory: %w", err)
-	}
+	defer syscall.Close(topContent)
 
 	// Step 2: tmp decides between two calls on one place.
-	tmp, err := makeDir(root, "tmp")
+	tmp, err := makeLayoutDir(top, "tmp", user)
 	if err != nil {
 		return err
 	}
-	defer tmp.Close()
-	made := []*os.Root{tmp}
+	defer tmp.close()
+	made := []*entry{tmp}
 
 	// Step 3: the other directories and the lock file.
 	for _, name := range storeDirs[:4] {
-		d, err := makeDir(root, name)
+		d, err := makeLayoutDir(top, name, user)
 		if err != nil {
 			return err
 		}
-		defer d.Close()
+		defer d.close()
 		made = append(made, d)
 	}
-	lock, err := makeFile(root, "lock")
+	lock, err := createFile(top.fd, "lock")
+	if errors.Is(err, syscall.EEXIST) {
+		return fmt.Errorf("%w: %v", ErrCannotMake, err)
+	}
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer syscall.Close(lock)
 
 	// Step 4: flush what was made.
 	for _, d := range made {
-		if err := syncRoot(d); err != nil {
+		if err := flushDir(d, "a new directory"); err != nil {
 			return err
 		}
 	}
-	if err := lock.Sync(); err != nil {
+	if err := flush(lock); err != nil {
 		return fmt.Errorf("flush lock: %w", err)
 	}
-	if err := top.Sync(); err != nil {
+	if err := flush(topContent); err != nil {
 		return fmt.Errorf("flush the store directory: %w", err)
 	}
 
-	// Step 5: write the store document into tmp.
-	doc, err := makeFile(tmp, "store.json")
+	// Step 5: write the store document into tmp and flush it.
+	if err := writeDocument(tmp, storeDocument(kind, created)); err != nil {
+		return err
+	}
+
+	// Step 6: put it in place in one step. From here on the directory is
+	// a store.
+	err = placeFile(tmp.fd, "store.json", top.fd, "store.json")
+	if errors.Is(err, syscall.EEXIST) {
+		return fmt.Errorf("%w: store.json exists", ErrCannotMake)
+	}
 	if err != nil {
 		return err
 	}
-	defer doc.Close()
-	if _, err := doc.WriteString(storeDocument(kind, created)); err != nil {
-		return fmt.Errorf("write the store document: %w", err)
-	}
-	if err := doc.Sync(); err != nil {
-		return fmt.Errorf("flush the store document: %w", err)
-	}
 
-	// Step 6: put it in place. From here on the directory is a store.
-	if err := root.Link("tmp/store.json", "store.json"); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: store.json exists", ErrCannotMake)
-		}
-		return fmt.Errorf("put store.json in place: %w", err)
-	}
-	// Once store.json is there, a process that takes the lock may already
-	// have removed the file from tmp. That is no failure.
-	if err := tmp.Remove("store.json"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove the store document from tmp: %w", err)
-	}
-
-	// Step 7: flush the store directory and the directory above it.
-	if err := top.Sync(); err != nil {
+	// Step 7: flush the store directory, tmp and the directory above.
+	if err := flush(topContent); err != nil {
 		return fmt.Errorf("flush the store directory: %w", err)
 	}
-	if err := syncRoot(tmp); err != nil {
+	if err := flushDir(tmp, "tmp"); err != nil {
 		return err
 	}
-	return syncParent(clean)
-}
-
-// makeStoreDir makes the store directory when nothing is at clean. It
-// reports whether a directory was there already.
-func makeStoreDir(clean string) (existed bool, err error) {
-	fi, err := os.Lstat(clean)
-	if err == nil {
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			return false, fmt.Errorf("%w: %s is a symbolic link", ErrCannotMake, clean)
-		}
-		if !fi.IsDir() {
-			return false, fmt.Errorf("%w: %s is not a directory", ErrCannotMake, clean)
-		}
-		return true, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return false, fmt.Errorf("look at %s: %w", clean, err)
-	}
-	if err := os.Mkdir(clean, 0o700); err != nil {
-		if errors.Is(err, syscall.EEXIST) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
-			return false, fmt.Errorf("%w: %v", ErrCannotMake, err)
-		}
-		return false, fmt.Errorf("make the store directory: %w", err)
-	}
-	return false, nil
-}
-
-// makeDir makes the directory name in parent with mode 0700 and opens it.
-func makeDir(parent *os.Root, name string) (*os.Root, error) {
-	if err := parent.Mkdir(name, 0o700); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return nil, fmt.Errorf("%w: %s exists", ErrCannotMake, name)
-		}
-		return nil, fmt.Errorf("make %s: %w", name, err)
-	}
-	dir, _, err := openDirEntry(parent, name)
+	above, err := openAbove(top)
 	if err != nil {
-		return nil, fmt.Errorf("open %s after making it: %w", name, err)
+		return err
 	}
-	// The mode of a new entry depends on the umask. Set it exactly.
-	if err := chmodRoot(dir, 0o700); err != nil {
-		dir.Close()
+	defer syscall.Close(above)
+	if err := flush(above); err != nil {
+		return fmt.Errorf("flush the directory above the store: %w", err)
+	}
+	return nil
+}
+
+// makeStoreDir makes the store directory at clean, or takes the directory
+// that is there when it is empty and belongs to user. It gives the handle
+// of the directory, whose mode is then exactly 0700. A directory that was
+// there and that it refuses keeps its mode.
+//
+// No call makes a directory and opens it in one step, so another directory
+// can take the place between the two calls. The opened directory must
+// therefore be empty also when Init made the directory itself.
+func makeStoreDir(clean string, user uint32) (*entry, error) {
+	existed := false
+	err := makeStorePath(clean)
+	switch {
+	case errors.Is(err, syscall.EEXIST):
+		existed = true
+	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ENOTDIR):
+		return nil, fmt.Errorf("%w: %s: %v", ErrCannotMake, clean, err)
+	case err != nil:
+		return nil, fmt.Errorf("make the store directory: %w", err)
+	}
+	if afterMake != nil {
+		afterMake()
+	}
+
+	top, err := openStorePath(clean)
+	switch {
+	case errors.Is(err, errAbsent):
+		return nil, fmt.Errorf("%w: %s %v", ErrCannotMake, clean, err)
+	case err != nil:
 		return nil, err
 	}
-	return dir, nil
-}
-
-// makeFile makes the empty regular file name in parent with mode 0600.
-func makeFile(parent *os.Root, name string) (*os.File, error) {
-	f, err := parent.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return nil, fmt.Errorf("%w: %s exists", ErrCannotMake, name)
+	fail := func(err error) (*entry, error) {
+		top.close()
+		return nil, err
+	}
+	switch {
+	case top.isLink():
+		return fail(fmt.Errorf("%w: %s is a symbolic link", ErrCannotMake, clean))
+	case !top.isDir():
+		return fail(fmt.Errorf("%w: %s is not a directory", ErrCannotMake, clean))
+	case top.st.Uid != user:
+		return fail(fmt.Errorf("%w: %s belongs to another user", ErrCannotMake, clean))
+	}
+	if existed {
+		// List first, so that a directory that is refused keeps its mode.
+		empty, err := isEmptyDir(top)
+		if err != nil {
+			return fail(err)
 		}
-		return nil, fmt.Errorf("make %s: %w", name, err)
+		if !empty {
+			return fail(fmt.Errorf("%w: %s is not empty", ErrCannotMake, clean))
+		}
+		if err := setDirMode(top, user); err != nil {
+			return fail(fmt.Errorf("the store directory: %w", err))
+		}
+		return top, nil
 	}
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("set the mode of %s: %w", name, err)
+	// Set the mode first, because a default access control list can make
+	// the new directory impossible to list before.
+	if err := setDirMode(top, user); err != nil {
+		return fail(fmt.Errorf("the store directory: %w", err))
 	}
-	return f, nil
+	empty, err := isEmptyDir(top)
+	if err != nil {
+		return fail(err)
+	}
+	if !empty {
+		return fail(fmt.Errorf("%w: %s changed while it was made", ErrCannotMake, clean))
+	}
+	return top, nil
 }
 
-// syncParent flushes the directory that holds the store directory. The
-// name ".." in the store directory is that directory, whatever the path
-// went through to reach it.
-func syncParent(clean string) error {
-	parent := clean + "/.."
-	if clean == "/" {
-		parent = "/"
-	}
-	d, err := os.Open(parent)
+// isEmptyDir lists the directory handle h and reports whether it holds
+// no entry.
+func isEmptyDir(h *entry) (bool, error) {
+	fd, err := openDirContent(h)
 	if err != nil {
-		return fmt.Errorf("open the directory above the store: %w", err)
+		return false, fmt.Errorf("list the store directory: %w", err)
 	}
-	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("flush the directory above the store: %w", err)
+	defer syscall.Close(fd)
+	names, err := readNames(fd)
+	if err != nil {
+		return false, fmt.Errorf("list the store directory: %w", err)
+	}
+	return len(names) == 0, nil
+}
+
+// makeLayoutDir makes the directory name of the layout in the store
+// directory top. A name that exists gives ErrCannotMake.
+func makeLayoutDir(top *entry, name string, user uint32) (*entry, error) {
+	d, err := makeDirAt(top.fd, name, user)
+	if errors.Is(err, syscall.EEXIST) {
+		return nil, fmt.Errorf("%w: %s exists", ErrCannotMake, name)
+	}
+	return d, err
+}
+
+// writeDocument writes the store document to the new file tmp/store.json
+// and flushes it.
+func writeDocument(tmp *entry, doc string) error {
+	fd, err := createFile(tmp.fd, "store.json")
+	if err != nil {
+		return err
+	}
+	if err := writeAll(fd, []byte(doc)); err != nil {
+		syscall.Close(fd)
+		return fmt.Errorf("write the store document: %w", err)
+	}
+	if err := flush(fd); err != nil {
+		syscall.Close(fd)
+		return fmt.Errorf("flush the store document: %w", err)
+	}
+	if err := syscall.Close(fd); err != nil {
+		return fmt.Errorf("close the store document: %w", err)
 	}
 	return nil
 }
