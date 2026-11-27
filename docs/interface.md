@@ -1,6 +1,6 @@
 # Gate interface
 
-Stage 1.
+Stages 1 and 2.
 
 This document describes the gate: its commands, its store, and the documents it writes. It builds on the data format in `format.md`. Values, canonical text, hashes, names and the strict decoder are defined there.
 
@@ -480,6 +480,737 @@ A gate of version `0.1.0-dev`, built by the toolchain `go1.26.10` from a build t
 
 So when `link` is a symbolic link to a store, each of `link`, `link/` and `link/.` gives `store is not safe` for `store check`, and `cannot make a store here` for `store init`.
 
+## 5. Sources and the dialect
+
+Stage 2 lets the gate run generated code. Such code is written in Starlark, a small language with the look of Python. The gate runs it only in a worker (section 7), and only under a runtime profile (section 6).
+
+### 5.1 Sources
+
+A source is a sequence of bytes that holds a Starlark program. It has at most as many bytes as the source size limit of the profile, and it is valid UTF-8. The gate stores a source unchanged as an object, so its name is the SHA-256 of its bytes.
+
+A source is loaded once in a worker process:
+
+1. The interpreter reads the text under the file name `source`. It refuses a text that is not a program of the dialect.
+2. The top level of the program runs, under the step limit.
+3. Everything the program defined is frozen. Nothing that a call does can change what a later call sees.
+4. The gate tests that every function which the command needs is there (section 5.3).
+
+A source does not load when the parent refused it for its size or its text, or when it fails one of these steps: the reading, the top level, which includes the step limit, or a needed function. The command that submitted it ends with the problem `source does not load` (section 9.1), exit status 2. A source that does not load has no outcomes.
+
+A loading can also end without any report, after its worker was ready: its time limit passed, its worker ended, or the reply could not be used. That is no result (section 5.5): the problem `no result` with `at` null, exit status 4. If the time limit of the command ended first, the problem is `time limit reached` (section 7.4). Neither says anything about the source.
+
+### 5.2 The dialect `reliance-1`
+
+The dialect is fixed by the interpreter that the profile names and by these settings.
+
+- Every optional feature of the interpreter is off. So the text is refused when it uses `while`, the name `set`, an `if` or a `for` at the top level, or a second assignment to a global name.
+- The built-in names are the names of the interpreter without `print` and without `set`. There are 31:
+
+  `False None True abs all any bool bytes chr dict dir enumerate fail float getattr hasattr hash int len list max min ord range repr reversed sorted str tuple type zip`
+
+  `print` has no built-in meaning. A source that uses the name without defining it does not load, as for any name that is not defined. A source may define a global with that name.
+- `fail` is supplied by the gate in place of the one of the interpreter. A call of it ends the running call with the outcome kind error. Its arguments are dropped. A source may define a global function with the name `fail`. Then that name means the function of the source, in that source, and a call of it is an ordinary call.
+- A statement `load` is accepted by the reader and fails when it runs. So a source with a `load` statement does not load.
+- A function that calls itself, directly or through other functions, fails at the call. The source still loads when the top level does not make such a call.
+- Nothing else is added. A program has no access to files, to the clock, to random numbers or to the network.
+- A program may use numbers with a fraction in its own work. Such a number is not a value, so a program cannot return one.
+- A string of the dialect is a sequence of bytes. `len` of a string counts bytes.
+
+Steps. The step count of a call is the step counter of the interpreter. In the pinned interpreter the counter rises by 10 when a function of the source is entered, by 10 after every call that a program makes, and by 10 at every turn of a loop or of a comprehension. A call reaches the step limit when the counter is at or above the limit. So the default limit of 1,000,000 allows a little under 100,000 turns of a loop. The count of a call is fixed by the source and the arguments.
+
+The step limit bounds loops. It does not bound one operation: a single call of a built-in function can run long or build a large object without a step. The time limit and the memory limit of the worker stop such a call (section 7.4).
+
+### 5.3 Functions that a command needs
+
+A command names the functions it needs, each with a number of parameters. A function name in a document is a string of 1 to 64 characters. The first is an ASCII letter or `_`. Each other one is an ASCII letter, a digit or `_`.
+
+A needed function is there when the source binds that global name to a function that the source itself defines, with `def` or `lambda`, and the function has exactly the needed number of parameters. It has no `*args` parameter, no `**kwargs` parameter and no keyword-only parameter. A parameter may have a default. A built-in function under a global name does not count.
+
+| Source | Functions |
+| --- | --- |
+| Scope module (section 9.3) | The filter that the scope source names: `p(x)` |
+| Function artifact (stage 3) | `run(x)` gives the result for the input `x` |
+| Predicates of a function agreement (stage 3) | The names that the manifest gives. A value clause is `p(x, y)`. An error clause and a case selector are `p(x)` |
+| Handler artifact (stage 4) | `start()` gives the initial state. `step(state, event)` gives the next state and the output |
+
+Here `x` is an input and `y` an outcome value. Stage 4 adds the functions of a handler agreement and of a scope monitor.
+
+### 5.4 Values into a program and out of it
+
+Into a program. null becomes `None`. true and false become `True` and `False`. A whole number becomes an int. A string becomes a string with the same UTF-8 bytes. A list becomes a list. A record becomes a dict whose keys were put in in ascending order of the keys. Every argument is frozen before the call, so a program cannot change it.
+
+Out of a program. The gate turns a result into a value by one walk over the result. The walk keeps a running size, which starts at 0, and it knows how many lists and records are around the part it looks at. The parts are visited in this order: the items of a list or tuple in their order, and the entries of a dict in the order in which the program put them in, the key before its value.
+
+| Part | What the walk does |
+| --- | --- |
+| `None` | Adds 4 to the size. The value is null |
+| `True`, `False` | Adds 4 or 5. The value is true or false |
+| An int | If it is outside the range of whole numbers of the format document, the result is not a value. Otherwise the walk adds the number of characters of its decimal form |
+| A string | If it has more bytes than the value size limit, the result is too large. Otherwise, if it is not valid UTF-8, the result is not a value. Otherwise the walk adds the size of its canonical text |
+| A list or a tuple | If more than 31 lists and records are around it, the result is too large. Otherwise the walk adds 2 for the two brackets. Then it takes the items in order. For each item it first adds 1 for the comma, unless the item is the first, and then visits the item. The value is a list |
+| A dict | The same test, and 2 for the two braces. Then it takes the entries in the order in which the program put them in. For each entry it first adds 1 for the comma, unless the entry is the first. The key must be a string, else the result is not a value. The key is tested and counted as a string. Then the walk adds 1 for the colon and visits the value of the entry. The value is a record. Its fields are put in ascending order only when its canonical text is written |
+| Anything else | The result is not a value. Examples: every number of the float type, also 2.0, a function, a range, bytes |
+
+After each addition, a size above the value size limit means the result is too large. A size equal to the limit is not too large. The walk stops at the first part that decides. So a result can be too large although a later part is not a value, and the other way round. Section 10.3 shows the order with a limit of 2 bytes.
+
+A value that the walk gives has a canonical text of at most the value size limit, and its depth is at most 32. A list that holds itself is too large, because the walk meets the depth rule. The walk takes one part at a time. Before it stops, its work and its memory depend on the value size limit and not on the length of a list or dict of the program.
+
+The depth of 32 is fixed. It leaves room for every document of the gate that holds a value under the default depth limit of 64.
+
+### 5.5 From a call to an outcome
+
+A call runs one function of a loaded source on arguments.
+
+| What happened | Outcome |
+| --- | --- |
+| The function returned, and the result is a value by the walk of section 5.4 | Kind value, with that value |
+| The program called the `fail` of the gate | Kind error |
+| The program stopped on any other error. Or the result is not a value | Kind fault |
+| The call reached the step limit. Or the result is too large | Kind limit |
+
+These four are fixed by the source, the function, the arguments and the profile. Every run that ends with an outcome gives the same outcome. A run can also end without one, on any machine and at any time:
+
+No result. The worker ended, a time limit passed, or the reply of the worker could not be used (section 7.5). This is not an outcome. It depends on the machine. It never appears in a table and never counts as a pass.
+
+A call that gives a pair. `step(state, event)` of a handler must return a list or a tuple of exactly two items, the next state and the output. Any other result is a fault. The two items are turned into values one after the other, the state first, each by its own walk with its own size count. The first item that is not a value makes the outcome a fault, and the first item that is too large makes it a limit. The value size limit applies to each item alone. The pair has no limit of its own.
+
+A predicate. A function that must decide (a filter, a clause, a case selector) decides when its outcome is of kind value and the value is true or false. In every other case it could not decide: another value such as 1 or null, an error, a fault or a limit.
+
+A value that a build needs. Where a build cannot go on without a value from a call (the initial state of a handler, the next state of a monitor), any outcome other than kind value fails the build.
+
+## 6. The runtime profile
+
+The runtime profile is the fixed setting under which the gate runs generated code.
+
+```
+{"format":1,"type":"runtime-profile","dialect":"reliance-1",
+ "interpreter":{"module":TEXT,"version":TEXT,"sum":TEXT},
+ "go":TEXT,"platform":TEXT,"worker_policy":TEXT,
+ "limits":{"steps":N,"call_ms":N,"worker_bytes":N,"value_bytes":N,"source_bytes":N},
+ "totals":{"build_ms":N,"tabulate_ms":N,"workers":N}}
+```
+
+| Field | Meaning | Allowed | Default |
+| --- | --- | --- | --- |
+| `dialect` | The dialect of section 5.2 | `reliance-1` | |
+| `interpreter` | The module of the interpreter, its version and its checksum, as the Go module system records them | The one built into the gate | |
+| `go` | The version of the Go toolchain that built the gate, as the toolchain reports it | The one of the gate | |
+| `platform` | The operating system and the processor family, such as `linux/amd64` | The one of the gate | |
+| `worker_policy` | The name of the worker policy (section 7.2) | The one of the gate | |
+| `limits.steps` | The step limit of one call | 1 to 9007199254740991 | 1000000 |
+| `limits.call_ms` | The time limit of one call, in milliseconds | 1 to 3600000 | 3000 |
+| `limits.worker_bytes` | The address space that a worker may add after its start, in bytes | 1 to 68719476736 | 536870912 |
+| `limits.value_bytes` | The value size limit | 65536 only | 65536 |
+| `limits.source_bytes` | The source size limit | 1 to 1048576 | 65536 |
+| `totals.build_ms` | The time limit of the work of one build, in milliseconds | 1 to 86400000 | 600000 |
+| `totals.tabulate_ms` | The time limit of one tabulation of an artifact, in milliseconds. Stage 3 uses it | 1 to 86400000 | 600000 |
+| `totals.workers` | The largest number of worker processes of one command at one time | 1 to 64 | 2 |
+
+Every number is a whole number. The value size limit is the default of the format document in this revision, so that every document the gate writes can be read under the default limits.
+
+The default profile of a gate has the five fields that describe the gate and the defaults above. A command that runs code uses the default profile, or the profile in the file that `--profile` names.
+
+A profile from a file is tested in two steps. First it must be a document of this shape with every number in its range. If not, the problem is `document is not valid` with the option `--profile`. Then its `dialect`, `interpreter`, `go`, `platform` and `worker_policy` must equal those of the gate. If not, the problem is `profile does not fit this gate`. A gate never runs code under a profile that describes another gate.
+
+A profile is stored as an object: its canonical text. Every build record names its profile by hash. A result that was made under one profile says nothing under another.
+
+## 7. Workers
+
+### 7.1 What a worker is
+
+The gate runs generated code only in worker processes. A worker is the program of the gate itself, started again by the gate. The gate process that starts it is the parent.
+
+- The parent starts the worker from `/proc/self/exe`, so the worker runs the same program file as the parent. The arguments that select the worker mode are not a command of this document. A person has no use for them.
+- The arguments of the start give the worker its role and the numbers it needs before it can read anything: the step limit, the value size limit and `worker_bytes`. The parent has tested them as part of the profile. They hold no source and no value of a task.
+- The worker gets an empty environment and three pipes to the parent as its standard streams. It gets nothing else.
+- A worker process has one role and loads exactly one source, once. It then answers calls of that source. It never loads a second source.
+- The roles are: the module of a scope, an artifact, and the predicates of an agreement. Stage 4 adds roles. An artifact and the predicates that judge it never run in one process, also when the two sources have the same bytes or one source defines the functions of both. A parent that uses a worker again uses it only for the same role and the same source.
+- The worker computes. The parent decides. The parent never reads Starlark.
+
+There is no way to run a source without the restriction of section 7.2. This stage defines no diagnostic mode.
+
+### 7.2 The worker policy `linux-amd64-1`
+
+A worker does all of this, in this order, before it reads anything from the parent.
+
+1. It closes every file descriptor other than its three standard streams.
+2. It sets its limits: the address space to its size at that moment plus `worker_bytes`, the size of a core file to 0, the size of a file it writes to 0, the number of open files to 16, locked memory to 0, and message queues to 0.
+3. It makes itself not dumpable, and it gives up the right to gain new rights (`no_new_privs`), on every thread.
+4. Landlock. The kernel must offer Landlock version 6 or later. The worker makes a rule set that handles every right of versions 1 to 11 that the kernel's version has: all file rights, all network rights, and the two scopes (signals, and unix sockets by abstract name). The rule set allows nothing. The worker applies it to every thread.
+5. It tests Landlock, with the checks of the table below.
+6. The system call filter. The worker installs a filter (seccomp) for all threads in one call. On a processor family other than amd64 the filter ends the process. A call on the list below goes through. Every other call fails with the error `EPERM`.
+7. It tests the filter, with the checks of the table below.
+8. It tells the parent that it is ready.
+
+If any step fails, the worker writes a line for people and ends. It never tells the parent that it is ready, and it reads no source.
+
+Every thread. Steps 3 and 4 use the operation of the Go runtime that makes one system call on every thread of the process while no other code of the process runs (`syscall.AllThreadsSyscall`). That operation ends the process when the threads do not all give the same result, so a restriction is on every thread or the worker is gone. It needs a program built without cgo, which the gate is. A thread that starts later takes the restrictions of the thread that starts it. The kernel does that for `no_new_privs`, for Landlock and for the filter. The filter of step 6 is installed with the kernel's own flag for all threads, which fails as a whole when one thread cannot take it. The checks on two threads from before, and on a new thread, are samples that show the mechanism at work. The rule is for every thread.
+
+Landlock versions. Version 6 is the first with the two scopes. On a kernel with a version above 11, the worker handles the rights of version 11 and no more. The policy relies on no right that it does not name. The filter refuses every call that is not on its list, and every call on the list with arguments that the list does not allow. The policy assumes that a later kernel keeps the behavior of the calls on the list.
+
+The system calls that go through:
+
+- with any arguments: `read`, `write`, `close`, `munmap`, `madvise`, `futex`, `exit`, `exit_group`, `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `sigaltstack`, `getpid`, `gettid`, `nanosleep`, `clock_gettime`, `sched_yield`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `eventfd2`, `restart_syscall`;
+- `clone`, only with exactly the flags that the Go runtime uses for a new thread, 0xd0f00;
+- `mmap` and `mprotect`, only without the right to execute the memory;
+- `tgkill`, only to a thread of the worker itself.
+
+The checks:
+
+| After | Check | Must give |
+| --- | --- | --- |
+| Landlock | Open the directory `/` for reading | `EACCES` |
+| Landlock | Open `/dev/null` for writing | `EACCES` |
+| Landlock | Connect a TCP socket to 127.0.0.1, port 1 | `EACCES` |
+| Landlock | Send signal 0 to the parent | `EPERM` |
+| Landlock | Two threads that were started before step 4 each open the directory `/` | `EACCES`, both |
+| The filter | Open the directory `/`, with and without `O_PATH` | `EPERM`, both |
+| The filter | Create a TCP socket, and a unix socket | `EPERM`, both |
+| The filter | Send signal 0 to the parent, with `kill` and with `tgkill` | `EPERM`, both |
+| The filter | Map one page of memory with the right to execute | `EPERM` |
+| The filter | `clone` with the flags of a new process | `EPERM` |
+| The filter | The two threads from before each open the directory `/` | `EPERM`, both |
+| The filter | Start a new thread and get a result from it | It works |
+
+A check that gives anything else fails the step. No check makes a file or a directory, so a check that goes through where it must fail leaves nothing on the machine: the worker closes what it opened, and a process that `clone` made ends at once.
+
+Landlock is tested before the filter is there, because afterwards the filter answers first.
+
+Why two layers. On this machine Landlock alone still let a process read the size and the times of a file of the user, change the mode and the times of such a file, create TCP, UDP, netlink and unix sockets, and map memory with the right to execute. With the filter, each of 20 probes was refused, on a new thread and on threads that were there before. Evidence in the planning folder: `spike-worker2/results.txt`, run of 2026-11-27 01:49 UTC, and `spike-worker2/landlock-open-probe.txt` for the check on `/dev/null`, run of 2026-11-27 03:30 UTC. Both on kernel 7.3.3 with Landlock version 11.
+
+What the policy depends on. The list of system calls and the flags of `clone` belong to the Go runtime of one Go version. The profile names the Go version for this reason. A gate that was built by another Go version can need another call. Then the call fails with `EPERM`, and what the runtime does next is not fixed by this document. The saved runs cover the machine, the kernel and the Go version that they name. A worker that passes its checks at the start has shown those checks and nothing more about a runtime that was not tested. A gate built by another Go version needs the tests of its worker run again before its results count. A different list is a different policy with a new name, and it needs a change to this document.
+
+These rules and the saved runs are evidence for the policy. That the worker of a built gate is restricted is shown on that gate: by its own checks at every start, and by the tests of the batch that builds it.
+
+### 7.3 Start and end of a worker
+
+- The parent waits up to 10 seconds for the worker to say that it is ready. A worker that is not ready in time is stopped.
+- The first workers. A command that needs workers starts its first workers, and each of them must be ready, before the parent sends a source to any worker. If one of them cannot be started, ends before it is ready, or is not ready in time, the command ends with the problem `workers unavailable`. No generated code has run.
+- Later workers. A worker that is started later, in place of one that was stopped, and that does not become ready gives no result for the load or the call that waited for it.
+- A worker ends when its standard input ends. It watches its standard input all the time, also in the middle of a call, and ends at once. So when the parent ends for any reason, its workers end too.
+- When a command ends, it has stopped every worker it started and has waited for each of them.
+- The parent reads the standard error of a worker all the time, keeps at most the first 65,536 bytes for each worker, and drops the rest. It shows what it kept on its own standard error, with every byte that is not printable ASCII as an escape. Nothing depends on this text.
+- A command starts at most `totals.workers` worker processes at one time.
+
+### 7.4 The limits of a call
+
+| Limit | Who enforces it | When it is reached |
+| --- | --- | --- |
+| `steps` | The worker, through the interpreter. The loading and every call start with a new count | The outcome is of kind limit |
+| `value_bytes` and the depth of 32 | The worker, in the walk of section 5.4. The parent tests the reply again | The outcome is of kind limit |
+| `call_ms` | The parent, with a clock that never jumps. The time starts before the parent begins to send the request. The complete reply must be there before the time ends | The parent stops the worker. No result |
+| `worker_bytes` | The kernel | The worker ends. No result |
+
+The loading of a source counts as one call for the step limit and the time limit. A source whose top level reaches the step limit does not load. A source whose loading passes the time limit, or ends the worker, gives no result.
+
+A command also has a time limit for all its work with workers, such as `totals.build_ms`. It starts when the first worker is started. It covers the starting of workers, the loading, the sending and the waiting. It is over when the result of that work is decided: from then on, the time that passes while the parent stops its workers and waits for them changes nothing. Before that, whichever limit ends first applies, also while the parent waits to send a request. A complete reply counts when it was received before its limit ended. When both limits end at the same moment, the limit of the command counts.
+
+### 7.5 Requests and replies
+
+The bytes that the parent and a worker exchange are not part of this document. Both ends are the same program. These rules hold for them.
+
+- Every request has a number. A reply repeats the number of its request. The parent does not send a second request to a worker before the reply to the first is complete.
+- A reply has exactly the shape that its request allows, and nothing more. For a call it is an outcome. For a call that gives a pair it is two values, or one kind that is not value. For a load it is success or the fields of section 9.1.
+- A value is sent as its canonical text. The parent decodes that text with the strict decoder and takes it only when it is the canonical text of the decoded value, has at most as many bytes as the value size limit, and is at most 32 deep. The parent keeps those bytes. The same bytes are checked, hashed, stored and given to the caller. The parent never writes a value again from a decoded form.
+- The kinds error, fault and limit carry nothing else.
+- The largest size of a reply is twice the value size limit and 4,096 bytes more: 135,168 bytes under the profile of this revision. The parent knows from the reply itself where it ends, and it never reads more than the largest size and one byte. So it can tell a complete reply of exactly the largest size from a longer one.
+- A reply cannot be used when it is longer than that, is cut short, has a field too many or a field twice, has the wrong number, has a shape that its request does not allow, or holds a value that fails the test above. The parent stops that worker, and the call has no result.
+- A reply that says the program reached a limit is an outcome. A reply that cannot be used is not. The two never mix.
+- A hash is always computed by the parent. A hash from a worker is never used.
+
+## 8. Build records
+
+A build makes a document by the gate's own work from inputs that came from outside. Stage 2 has one kind of build, the build of a scope. The same scope document can come from two different sources, so the scope alone does not say how it was made. A build record says it.
+
+```
+{"format":1,"type":"build","made":"scope","result":H,"source":H,"module":M,"profile":H,"gate":{"version":V,"revision":R}}
+```
+
+- `made` says what was built. In stage 2 it is `scope`.
+- `result` is the hash of the document that was built.
+- `source` is the hash of the document that described it: for a scope, the scope source.
+- `module` is the name of the object that holds the source with the functions, or null when no function was needed.
+- `profile` is the hash of the runtime profile that was in force. It is there also when no code ran.
+- `gate` holds `version` and `revision` as the command `version` gives them.
+
+A build record has no time in it. Two builds that succeed, by the same gate with the same inputs and the same profile, write the same build record. A build can also fail on the machine, as section 9.3 says.
+
+What a build record establishes: this gate, under this profile, made `result` from `source` and `module`. It names the gate as far as the gate knows its own source. It is not proof of the exact program. Stage 3 defines the exact identity of a gate for the records that a release depends on.
+
+A scope document means what its bits say, whoever built it. The build record is the history of the scope, not its meaning.
+
+## 9. Commands of stage 2
+
+### 9.1 Problems of stage 2
+
+| `problem` | Exit status | When | Other fields of the record |
+| --- | --- | --- | --- |
+| `input file cannot be used` | 2 | An input file is not there, is not a regular file, may not be read, or has more bytes than its limit (section 9.2) | `option` |
+| `document is not valid` | 2 | An input file does not hold a document of the needed type, or the document breaks one of its rules | `option` |
+| `profile does not fit this gate` | 2 | Section 6 | None |
+| `module mismatch` | 2 | The scope source names a function and no module was given, or a module was given and the scope source names no function | None |
+| `source does not load` | 2 | Section 5.1 | `option`, `step`, `line`, `column`, `message` |
+| `scope cannot be built` | 2 | Section 9.3 | `reason`, `at` |
+| `unknown object` | 2 | A hash on the command line names no object in the store | `option` |
+| `wrong kind of object` | 2 | The object that a hash on the command line names is not a document of the kind that the option needs | `option` |
+| `out of range` | 2 | `--from` is larger than the number of items (section 9.4) | None |
+| `workers unavailable` | 4 | Section 7.3 | None |
+| `no result` | 4 | A call that the build needed had no result (section 5.5) | `at` |
+| `time limit reached` | 4 | The work of the build took longer than `totals.build_ms` | None |
+
+`option` is the name of the option whose value is meant, such as `--module`.
+
+The fields of `source does not load`:
+
+| `step` | When | `line` and `column` | `message` |
+| --- | --- | --- | --- |
+| `size` | The file has more bytes than the source size limit | null | `the source has more bytes than the limit` |
+| `text` | The bytes are not valid UTF-8 | null | `the source is not valid UTF-8` |
+| `parse` | The interpreter refused the text before it ran any of it: a syntax error, a name that is not defined, or a form that the dialect does not have | The place of the first error that the interpreter reports | The message of that error |
+| `run` | The top level stopped: an error, a call of `fail`, the step limit, or a `load` statement | The place in the source where the program stopped: the innermost one, when functions of the source called each other | For a call of `fail`: `fail was called`. For the step limit: `the step limit was reached`. Otherwise the message of the interpreter |
+| `functions` | A needed function is missing, is not a function of the source, or does not have the needed parameters | null | `the function NAME is missing`, or `NAME is not a function of the source`, or `the function NAME does not take exactly N parameters` |
+
+`line` and `column` count from 1, and a column counts characters (Unicode code points). Both are null when the interpreter gives no place. The message of the interpreter is the message of the error alone, without a file name, a place or a call stack in front of it. In `message`, every byte that is not printable ASCII, and the backslash, is written as `\x` and two lowercase hex digits. Then the first 256 bytes of that text are kept, also when the cut falls inside such an escape. The record holds the result as an ordinary string. The steps `size` and `text` are tested by the parent. The other three come from the worker. When several needed functions fail, the first one in the order in which the command names them is reported.
+
+The text of `message` comes from the interpreter and can hold text from the source. It is data. No decision of the gate depends on it. The escapes make it safe to print. They do not make it free to pass on: a caller that sends it to another party applies its own rules for what may leave the machine.
+
+When several problems hold, the command reports the first one that its steps meet, as in stage 1.
+
+### 9.2 Input files
+
+An option that takes a file takes one path. An empty path is a wrong command line. The gate opens the path as the operating system resolves it. It does not wait on an entry that is not a regular file. It reads at most the limit and one byte more, and it uses exactly the bytes it read.
+
+| What the gate finds | Result |
+| --- | --- |
+| Nothing at the path, a part of the path that is not a directory, a loop of symbolic links, or a name that is too long (`ENOENT`, `ENOTDIR`, `ELOOP`, `ENAMETOOLONG`) | `input file cannot be used` |
+| The process may not open the file (`EACCES`) | `input file cannot be used` |
+| The entry is not a regular file | `input file cannot be used` |
+| The file has more bytes than the limit | `input file cannot be used`. For a source it is `source does not load` with the step `size` |
+| Any other error of the operating system | `machine failure` |
+
+| File | Limit | Read as |
+| --- | --- | --- |
+| A document (`--source`) | The default limits of the strict decoder: 67,108,864 bytes, depth 64, 8,000,000 values | The strict decoder, then the rules of the document. The file may hold white space, and its fields may be in any order |
+| A profile (`--profile`) | 4,096 bytes | The same |
+| A source (`--module`) | The source size limit of the profile | Bytes |
+
+A document that the gate stores is stored as its canonical text. So the name of the object is the hash of the document. When the gate reads a document from the store, the object must be the canonical text of a document of the needed type. An object that decodes to such a document but holds other bytes is not accepted as that document.
+
+A hash on the command line is 64 lowercase hex digits. Anything else is a wrong command line. The object is read by the steps of section 2.3, and the first row that holds decides:
+
+| What the gate finds | Result |
+| --- | --- |
+| No directory of two digits for the name, or no entry for the object in it | `unknown object`, with the option. Exit status 2 |
+| The directory or the entry is of the wrong kind, fails the test of owner and mode, changed while it was opened, is too large, or its bytes do not match the name | `evidence missing`. Exit status 3 |
+| Any other error of the operating system | `machine failure`. Exit status 4 |
+| The bytes are not the canonical text of a document, or the document is not of the kind that the option needs | `wrong kind of object`, with the option. Exit status 2 |
+
+An object that another object names, and that is absent, stays `evidence missing`.
+
+### 9.3 `scope build`
+
+```
+reliance scope build --store DIR --source FILE [--module FILE] [--profile FILE]
+```
+
+The scope source is a document:
+
+```
+{"format":1,"type":"scope-source","kind":"function","inputs":D,"where":W,"outcomes":D}
+```
+
+- `inputs` and `outcomes` are scope descriptions (section 5 of the format document).
+- `where` is null, or the name of a filter function (section 5.3). The filter is `p(x)`, and it is a predicate (section 5.5).
+- Stage 2 knows the kind `function` only. Stage 4 adds the kind `handler`.
+
+The steps, in this order. The first failure ends the command. A failure before step 10 writes nothing to the store.
+
+1. The command line, then the test of section 2.2.
+2. The profile: the default, or the file of `--profile` (section 6).
+3. The scope source is read and tested.
+4. `--module` must be given exactly when `where` is not null. Otherwise the problem is `module mismatch`. The module is read. A module with more bytes than the source size limit, or one that is not valid UTF-8, does not load.
+5. The size rules, each with its reason for `scope cannot be built`:
+   1. The count of `inputs` is at most 100,000. Otherwise `too many cases`.
+   2. The largest size of a value that `inputs` or `outcomes` holds is at most the value size limit. Otherwise `value too large`.
+   3. The largest depth of a value that `inputs` or `outcomes` holds is at most 32. Otherwise `value too deep`. Only values that a description holds count. A list description with `max_len` 0 holds the empty list alone, of depth 1, whatever its item description is.
+6. With a filter: the module is loaded, and the filter is called on every base input in listing order. true keeps the input.
+   - If the filter cannot decide for an input, the reason is `filter could not decide`.
+   - If a call has no result, the problem is `no result`.
+   - When several inputs fail, the first one in listing order decides the record, whatever its kind. A failure is decided when the failed input with the lowest number and the success of every input before it are known. Success is decided when every base input has succeeded. So for the same results the record does not depend on the order in which workers answered. The speed of the machine and the number of workers can still decide which results arrive in time.
+   - If no input is kept, the reason is `filter keeps nothing`.
+   - If every input is kept, the scope has no filter: `filter` is null.
+7. `N * M` is at most 5,000,000, where `N` is the number of cases and `M` the count of `outcomes`. Otherwise the reason is `too many pairs`.
+8. The gate builds the scope document (section 7.1 of the format document) and the build record (section 8).
+9. Each document that the gate will store must fit the default limits of the strict decoder as its canonical text: at most 67,108,864 bytes, a depth of at most 64, and at most 8,000,000 values. A document at a limit fits. Otherwise the reason is `document too large`. A scope with a filter over `B` base inputs is larger than its scope source, by `B` bytes less the difference of the two shapes, so a source that fits can give a scope that does not.
+10. Under the lock (section 2.4) it writes these objects, each flushed, in this order: the scope source, the module if there is one, the profile, the scope document, and last the build record. An object that is there already is read and tested as section 2.3 says, and it is used only when it passes. No file is replaced.
+11. It writes the record.
+
+What a failure in step 10 or 11 leaves. The gate does not take back what it wrote. After a failure of the store, complete objects of this build can stay in the store, each under the name of its bytes. The build record is written last, so a build record in the store means that everything it names was written before it. A failure can still come after it: a flush that fails late, or a record that cannot be written to standard output. Then the command ends with exit status 4, as stage 1 says, and the objects can all be there. A caller treats a build as done only with the record and exit status 0. It may run the command again.
+
+The reasons of `scope cannot be built` are `too many cases`, `value too large`, `value too deep`, `filter could not decide`, `filter keeps nothing`, `too many pairs` and `document too large`. In its record, `at` is the number of the base input at which the filter could not decide, and null for every other reason. In the record of `no result`, `at` is the number of the base input whose call had no result, or null when the loading of the module had no result.
+
+The limits of 100,000 cases and 5,000,000 pairs are the defaults of the format document. This command has no option to change them.
+
+The time of the work is measured as section 7.4 says, from the start of the first worker, with a clock that never jumps. When it passes `totals.build_ms` before step 6 has ended with success or with a failed input that decides, the gate ends with `time limit reached`. A result that was decided before the time passed stands. In every case the gate stops all its workers and waits for them before it ends. A scope source without a filter starts no worker and has no such time.
+
+The gate holds no lock while workers run. It takes the lock for step 10 only.
+
+The record:
+
+```
+{"base":B,"build":H,"cases":N,"filtered":BOOL,"outcomes":M,"scope":H}
+```
+
+- `scope` is the hash of the scope document, and `build` the hash of the build record.
+- `base` is the number of base inputs, `cases` the number of cases, and `outcomes` the count of the outcome scope.
+- `filtered` is true when the scope document has a filter.
+
+When the command succeeds again with the same inputs and the same profile, it gives the same record, and the hashes are the same.
+
+### 9.4 `scope list`
+
+```
+reliance scope list --store DIR --scope HASH --part PART [--from I] [--count C]
+```
+
+The command lists values of a scope with their numbers. It takes no lock and changes nothing.
+
+- `PART` is `cases`, `base` or `outcomes`. Any other word is a wrong command line.
+- `--from` is a whole number from 0 to 9007199254740991, in decimal digits with no sign and no leading zero. The default is 0. Anything else is a wrong command line.
+- `--count` is a whole number from 1 to 1,000 in the same form. The default is 100.
+- The object must be a scope document of kind `function` by the rules of the format document, under its default limits. Otherwise the problem is `wrong kind of object`. The depth of 32 is not tested here: it is a rule for building a scope and for running code.
+
+| Part | The list holds | An item |
+| --- | --- | --- |
+| `cases` | The kept inputs, in case order | `{"base":B,"case":K,"value":V}` |
+| `base` | Every base input, in listing order | The same shape. `case` is null for an input that the filter dropped |
+| `outcomes` | The values of the outcome scope, in listing order | `{"index":J,"value":V}` |
+
+`base` is the position of the input among the base inputs, from 0. `case` is its case number, from 0. In a scope without a filter the two are equal. A table of an agreement and an artifact table use case numbers.
+
+The record:
+
+```
+{"from":I,"items":[...],"next":J,"part":PART,"scope":HASH,"total":T}
+```
+
+- `total` is the number of items of the whole list.
+- `items` is the longest run of items that starts at position `from`, has at most `--count` items, and whose values have canonical texts of at most 1,048,576 bytes together. A sum equal to that number fits. Only the values count, not the fields around them. One exception: when the first item alone is over that number, `items` holds that one item.
+- `next` is the position after the last item given. It is null only when the list ends there.
+- `from` equal to `total` gives no items and `next` null. `from` above `total` is the problem `out of range`.
+
+### 9.5 `profile default`
+
+```
+reliance profile default
+```
+
+The command takes no option and reads no store. The record:
+
+```
+{"hash":H,"profile":P}
+```
+
+`P` is the default profile of this gate, and `H` is its hash. A caller that wants other limits writes `P` with its changes to a file and gives it with `--profile`.
+
+### 9.6 `version` in a gate of stage 2
+
+The field `interpreter` of the version record is the `version` of the interpreter as the profile gives it.
+
+## 10. Worked examples of stage 2
+
+An implementation must reproduce every value in this section. The values come from two saved runs: one of the gate for documents, records, hashes and pages, and one of the Starlark interpreter for everything the interpreter does. The rule `document too large` of section 9.3 has no example here, because the smallest one needs a source of about 67,000,000 bytes.
+
+### 10.1 The default profile
+
+For a gate built by `go1.26.10-X:nodwarf5` for `linux/amd64`, the default profile is this canonical text of 461 bytes. Its hash is `c0a1bd23547c44becf319cc3656e484ef5f569630450feb992c2931fbbe5abcc`.
+
+```
+{"dialect":"reliance-1","format":1,"go":"go1.26.10-X:nodwarf5","interpreter":{"module":"go.starlark.net","sum":"h1:wmJ4xTYwnBup3nwA+3OtmpaCwd90YXVyyCHZQoiD0+0=","version":"v0.0.0-20261021141710-4f4267fb140d"},"limits":{"call_ms":3000,"source_bytes":65536,"steps":1000000,"value_bytes":65536,"worker_bytes":536870912},"platform":"linux/amd64","totals":{"build_ms":600000,"tabulate_ms":600000,"workers":2},"type":"runtime-profile","worker_policy":"linux-amd64-1"}
+```
+
+The record of `profile default` has 548 bytes with its line feed, and the SHA-256 of those bytes is `39ad5d0eab5bd32c34f34ec957fac51275ad702d7835d46f9585a47bfcbf403b`.
+
+Profiles from a file, each the default with one change:
+
+| Change | Result |
+| --- | --- |
+| `steps` 1, `steps` 9007199254740991, `call_ms` 3600000, `worker_bytes` 1, `worker_bytes` 68719476736, `source_bytes` 1048576, `workers` 64 | Accepted |
+| `steps` 0, `steps` as the string `5`, `call_ms` 3600001, `worker_bytes` 68719476737, `value_bytes` 65535, `value_bytes` 65537, `source_bytes` 1048577, `build_ms` 86400001, `tabulate_ms` 0, `workers` 65, `workers` true | `document is not valid` |
+| One more field in `limits`. No field `workers` | `document is not valid` |
+| `go` as `go1.26.11`, `platform` as `linux/arm64`, `worker_policy` as `linux-amd64-2`, `dialect` as `reliance-2`, another `sum` of the interpreter | `profile does not fit this gate` |
+| `steps` 0 together with `go` as `go1.26.11` | `document is not valid` |
+
+### 10.2 Sources that do not load
+
+Each source is submitted where the function `run` with one parameter is needed. A line break in a source is shown as `\n`.
+
+| Source | `step` | `line`, `column` | `message` |
+| --- | --- | --- | --- |
+| `def run(x:\n    return x\n` | `parse` | 1, 11 | `got ':', want ')'` |
+| `def run(x):\n    print(x)\n    return x\n` | `parse` | 2, 5 | `undefined: print` |
+| `def run(x):\n    return y\n` | `parse` | 2, 12 | `undefined: y` |
+| `def run(x):\n    while x:\n        x = 0\n    return x\n` | `parse` | 2, 5 | `this Starlark dialect does not support while loops` |
+| `def run(x):\n    return len(set(x))\n` | `parse` | 2, 16 | `this Starlark dialect does not support sets` |
+| `if True:\n    a = 1\ndef run(x):\n    return x\n` | `parse` | 1, 1 | `if statement not within a function` |
+| `for i in range(3):\n    pass\ndef run(x):\n    return x\n` | `parse` | 1, 1 | `for loop not within a function` |
+| `a = 1\na = 2\ndef run(x):\n    return x\n` | `parse` | 2, 1 | `cannot reassign global a declared at source:1:1` |
+| `def run(x):\n    return é\n`, with the letter as the two bytes C3 A9 | `parse` | 2, 12 | `undefined: \xc3\xa9` |
+| `load('other', 'f')\ndef run(x):\n    return x\n` | `run` | 1, 1 | `load not implemented by this application` |
+| `a = [1, 2][5]\ndef run(x):\n    return x\n` | `run` | 1, 11 | `list index 5 out of range [-2:1]` |
+| `def g(n):\n    return 1 // n\nb = g(0)\ndef run(x):\n    return x\n` | `run` | 2, 14 | `floored division by zero` |
+| `fail('no', 1)\ndef run(x):\n    return x\n` | `run` | 1, 5 | `fail was called` |
+| `def g():\n    fail('no')\ng()\ndef run(x):\n    return x\n` | `run` | 2, 9 | `fail was called` |
+| `a = [i for i in range(10000000)]\ndef run(x):\n    return x\n` | `run` | 1, 6 | `the step limit was reached` |
+| `def g(n):\n    return g(n - 1) if n else 0\nb = g(3)\ndef run(x):\n    return x\n` | `run` | 2, 24 | `function g called recursively` |
+| `def other(x):\n    return x\n` | `functions` | null | `the function run is missing` |
+| `run = 1\n` and `run = len\n` | `functions` | null | `run is not a function of the source` |
+| `def run(x, y):`, `def run():`, `def run(*args):`, `def run(x, **kw):` and `def run(x, *, y = 1):`, each with a body | `functions` | null | `the function run does not take exactly 1 parameters` |
+| A source that holds the byte FF | `text` | null | `the source is not valid UTF-8` |
+| A source of 65,561 bytes under the default profile | `size` | null | `the source has more bytes than the limit` |
+
+A source of exactly 65,536 bytes loads.
+
+These sources load: `def run(x = 1):` with a body, `run = lambda x: x`, a function that calls itself and is not called at the top level, `a = 1.5 + 2` at the top level, a source that defines its own function `fail`, a source with the global `print = 1`, a comprehension at the top level, and a function defined inside a function.
+
+The record for the second row, for a module:
+
+```
+{"column":5,"line":2,"message":"undefined: print","option":"--module","problem":"source does not load","step":"parse"}
+```
+
+### 10.3 From a call to an outcome
+
+Each row is the body of `run(x)` under the default profile, with the input given where it matters.
+
+| Body | Outcome |
+| --- | --- |
+| `return x`, input `["B","A"]` | value `["B","A"]` |
+| `return None`, and a body of `pass` | value null |
+| `return (1 << 53) - 1` | value 9007199254740991 |
+| `return 1 << 53`, and `return -(1 << 53)` | fault |
+| `return 1.5`, and `return 2.0` | fault |
+| `return 7 // 2` | value 3 |
+| `return (1, 2)` | value `[1,2]` |
+| `return ()` | value `[]` |
+| A dict with `b` put in first and then `a` | value `{"a":2,"b":1}` |
+| `return {1: 2}`, and `return {(1, 2): 3}` | fault |
+| `return len`, `return range(3)`, and `return b'ab'` | fault |
+| `return x[0:1]`, input a string of the one character é | fault. The result is the one byte C3, which is not valid UTF-8 |
+| `return len(x)`, the same input | value 2 |
+| A list that holds itself | limit |
+| An empty list inside 31 more lists | a value of depth 32 and 64 bytes |
+| An empty list inside 32 more lists | limit |
+| `return 'a' * 65534` | a value of 65,536 bytes |
+| `return 'a' * 65535` | limit |
+| `return [0] * 32767` | a value of 65,535 bytes |
+| `return [0] * 32768` | limit |
+| `return [1.5, 'a' * 70000]` | fault |
+| `return ['a' * 70000, 1.5]` | limit |
+| `fail('no')`, `fail()`, and `return sorted([2, 1], key = lambda v: fail('no'))` | error |
+| `return x[5]`, input `["A"]` | fault |
+| `return 1 // x`, input 0 | fault |
+| `x.append('C')`, input `["A"]` | fault. The input is frozen |
+| A call of a function that calls itself | fault |
+| A loop of 100,000 turns | limit |
+| `return [k for k in x]`, input the record with the keys `b` and `a` | value `["a","b"]` |
+| `return [type(v) for v in x]`, input `[null,true,1,"s",[],{}]` | value `["NoneType","bool","int","string","list","dict"]` |
+| `return hash('abc')` | value 96354 |
+
+The order of the walk. Each row is the body of `run(x)`, where the value size limit is taken as 2 bytes for this example only.
+
+| Body | Outcome |
+| --- | --- |
+| `return []`, `return {}`, `return 12`, and `return ''` | value. Each has a canonical text of 2 bytes |
+| `return [1.5, 0]` | fault. The brackets fit, and the first item decides before a comma is counted |
+| `return [0, 1.5]` | limit. The first item brings the size to 3 |
+| `return [[]]` | limit |
+| `return {1: 0}` | fault. The key decides before anything of the entry is counted |
+| `return {'a': 1.5}` | limit. The key brings the size to 5 before the value is visited |
+| `return 123`, and `return 'a'` | limit |
+| `return 'ééé'[1:4]`, three bytes that are not valid UTF-8 | limit. The length of a string is tested first |
+| `return 'éé'[1:3]`, two bytes that are not valid UTF-8 | fault |
+
+State between calls. A source has the global `seen = []` and a function that appends its input to `seen`. Every call of that function is a fault, because the list is frozen after loading. A function that appends to a list it made itself gives the same value on every call.
+
+Steps. A function with a loop of 1,000 turns over `range(x)` uses 10,020 steps, on every run. With a step limit of 10,021 the outcome is the value 1000. With a limit of 10,020 or 10,019 it is a limit. Straight code with no loop and no call uses 10 steps. One call of a built-in function makes it 20. One call of a function of the source makes it 30. A loop of 3 turns and a comprehension over 3 items use 40 each.
+
+A pair. Each row is the body of `step(state, event)` with the state 1, where the value size limit is taken as 20 bytes for this example only.
+
+| Body | Outcome |
+| --- | --- |
+| `return (state + 1, 'on')`, and `return [state + 1, 'on']` | value, with the state 2 and the output `"on"` |
+| `return (state,)`, `return (state, 'on', 1)`, `return None`, a dict, and `return 'ab'` | fault |
+| `return ('a' * 16, 'b' * 16)`, two items of 18 bytes each | value. The pair has no limit of its own |
+| `return ('a' * 19, 'on')`, and `return (1, 'a' * 19)` | limit |
+| `return (1.5, 'a' * 19)` | fault. The state decides first |
+| `return ('a' * 19, 1.5)` | limit. The state decides first |
+| `fail('stop')` | error |
+
+A predicate `p(x)`:
+
+| Body | Decision |
+| --- | --- |
+| `return True`, `return False`, and `return x == 1` with the input 1 | true, false, true |
+| `return 1`, `return 0`, `return None`, `return 'True'`, and `return [True]` | Could not decide |
+| `fail('no')`, an index out of range, and a loop of 10,000,000 turns | Could not decide |
+
+### 10.4 Function names
+
+`distinct`, `_`, `a1`, `A_b`, `fail` and a name of 64 times `x` are function names. The empty string, `1a`, `a-b`, `a b`, `é` and a name of 65 times `x` are not.
+
+### 10.5 `scope build` without a filter
+
+`IDS` and `LISTS` are the descriptions of section 13.2 of the format document. The scope source has `LISTS` as its inputs and as its outcomes, and `where` null. Its canonical text has 261 bytes, and its hash is `b38380608ac286b5fd19168328bb6e137e94a7e1f5ab9a2c51b5caa3fd5ea413`:
+
+```
+{"format":1,"inputs":{"form":"list","item":{"form":"values","values":["A","B","C"]},"max_len":4,"min_len":0},"kind":"function","outcomes":{"form":"list","item":{"form":"values","values":["A","B","C"]},"max_len":4,"min_len":0},"type":"scope-source","where":null}
+```
+
+The scope that is built is the scope of section 13.3 of the format document, with the hash `6473ffcd362f0c0a609eff095fb2371c2bfb9a4901e86802d848f61a50da0a5a`.
+
+For a gate with the version `0.2.0-dev` and the revision `d59e3c1c9774fd80242256ea9d79e14b626dc7db`, under the default profile of section 10.1, the build record has 370 bytes and the hash `9645ffa2ef5a813eef8ce9ae69b327b34501d499f830c279c3c75008b4d7a513`:
+
+```
+{"format":1,"gate":{"revision":"d59e3c1c9774fd80242256ea9d79e14b626dc7db","version":"0.2.0-dev"},"made":"scope","module":null,"profile":"c0a1bd23547c44becf319cc3656e484ef5f569630450feb992c2931fbbe5abcc","result":"6473ffcd362f0c0a609eff095fb2371c2bfb9a4901e86802d848f61a50da0a5a","source":"b38380608ac286b5fd19168328bb6e137e94a7e1f5ab9a2c51b5caa3fd5ea413","type":"build"}
+```
+
+The record of the command:
+
+```
+{"base":121,"build":"9645ffa2ef5a813eef8ce9ae69b327b34501d499f830c279c3c75008b4d7a513","cases":121,"filtered":false,"outcomes":121,"scope":"6473ffcd362f0c0a609eff095fb2371c2bfb9a4901e86802d848f61a50da0a5a"}
+```
+
+The store then holds four objects: the scope source, the profile, the scope and the build record.
+
+### 10.6 `scope build` with a filter
+
+The module has 142 bytes and the object name `82a957f33d6b456f8974da1dc5d0b776a24800a6225dccd48f7d6618a41e82f9`. Each line ends with a line feed, and the lines are indented with spaces:
+
+```
+def distinct(x):
+    seen = {}
+    for item in x:
+        if item in seen:
+            return False
+        seen[item] = True
+    return True
+```
+
+The scope source is the one of section 10.5 with `where` as `"distinct"`. Its canonical text has 267 bytes and the hash `c26b94a45041e13d8a21c4e4de22d0cd105aa61a0c604f4dd4ad0fd078ea337d`.
+
+The filter keeps 16 of the 121 base inputs: the lists in which no ID stands twice. Their base numbers are `0 1 2 3 5 6 7 9 10 11 18 20 24 28 32 34`. The filter of the scope document is these 121 bits:
+
+```
+1111011101110000001010001000100010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+```
+
+The scope document has 374 bytes and the hash `ad995ce585845dd4bffbc21f0369fb2fec6a6e2f4687029c327d15cb27506feb`. The build record has 432 bytes and the hash `1cd9cc254fa61671eeaa4522e6e2b3865e470af4493e20bc76a874ef89dd7152`:
+
+```
+{"format":1,"gate":{"revision":"d59e3c1c9774fd80242256ea9d79e14b626dc7db","version":"0.2.0-dev"},"made":"scope","module":"82a957f33d6b456f8974da1dc5d0b776a24800a6225dccd48f7d6618a41e82f9","profile":"c0a1bd23547c44becf319cc3656e484ef5f569630450feb992c2931fbbe5abcc","result":"ad995ce585845dd4bffbc21f0369fb2fec6a6e2f4687029c327d15cb27506feb","source":"c26b94a45041e13d8a21c4e4de22d0cd105aa61a0c604f4dd4ad0fd078ea337d","type":"build"}
+```
+
+The record of the command:
+
+```
+{"base":121,"build":"1cd9cc254fa61671eeaa4522e6e2b3865e470af4493e20bc76a874ef89dd7152","cases":16,"filtered":true,"outcomes":121,"scope":"ad995ce585845dd4bffbc21f0369fb2fec6a6e2f4687029c327d15cb27506feb"}
+```
+
+The store then holds five objects.
+
+### 10.7 `scope list`
+
+On the scope of section 10.6, written here as `SCOPE`.
+
+`--part cases --count 6`:
+
+```
+{"from":0,"items":[{"base":0,"case":0,"value":[]},{"base":1,"case":1,"value":["A"]},{"base":2,"case":2,"value":["B"]},{"base":3,"case":3,"value":["C"]},{"base":5,"case":4,"value":["A","B"]},{"base":6,"case":5,"value":["A","C"]}],"next":6,"part":"cases","scope":"SCOPE","total":16}
+```
+
+`--part base --from 3 --count 4`:
+
+```
+{"from":3,"items":[{"base":3,"case":3,"value":["C"]},{"base":4,"case":null,"value":["A","A"]},{"base":5,"case":4,"value":["A","B"]},{"base":6,"case":5,"value":["A","C"]}],"next":7,"part":"base","scope":"SCOPE","total":121}
+```
+
+`--part outcomes --from 119`:
+
+```
+{"from":119,"items":[{"index":119,"value":["C","C","C","B"]},{"index":120,"value":["C","C","C","C"]}],"next":null,"part":"outcomes","scope":"SCOPE","total":121}
+```
+
+`--part cases --from 14`:
+
+```
+{"from":14,"items":[{"base":32,"case":14,"value":["C","A","B"]},{"base":34,"case":15,"value":["C","B","A"]}],"next":null,"part":"cases","scope":"SCOPE","total":16}
+```
+
+`--part cases --from 16` gives `"items":[]` and `"next":null`. `--part cases --from 17` gives `{"problem":"out of range"}`. `--from 9007199254740992` is a wrong command line.
+
+Where a page ends. A scope has 17 outcomes, and each is a string whose canonical text has 65,536 bytes. Sixteen of them have 1,048,576 bytes together.
+
+| Options with `--part outcomes` | `items` | `next` |
+| --- | --- | --- |
+| `--count 1000` | the 16 items from 0 | 16 |
+| `--count 16` | the 16 items from 0 | 16 |
+| `--count 15` | the 15 items from 0 | 15 |
+| `--from 1 --count 1000` | the 16 items from 1 | null |
+| `--from 16 --count 1000` | the one item 16 | null |
+| `--from 17 --count 1000` | none | null |
+| `--from 18 --count 1000` | the problem `out of range` | |
+
+### 10.8 Scopes that cannot be built
+
+| Scope source | Record |
+| --- | --- |
+| `LISTS`, with a filter that returns `False` for every input | `{"at":null,"problem":"scope cannot be built","reason":"filter keeps nothing"}` |
+| `LISTS`, with a filter that returns 1 for the input `["A","A"]` and `True` otherwise | `{"at":4,"problem":"scope cannot be built","reason":"filter could not decide"}` |
+| `LISTS`, with the filter `return x[0] != x[1]`, which stops with an error for the empty list | `{"at":0,"problem":"scope cannot be built","reason":"filter could not decide"}` |
+| Inputs `{"form":"int","min":0,"max":100000}` | `{"at":null,"problem":"scope cannot be built","reason":"too many cases"}` |
+| Inputs `{"form":"int","min":0,"max":99999}`, outcomes `{"form":"int","min":0,"max":50}` | `{"at":null,"problem":"scope cannot be built","reason":"too many pairs"}` |
+| The same inputs, outcomes `{"form":"int","min":0,"max":49}` | Built: 100,000 cases and 50 outcomes |
+| Outcomes: the one string of 65,535 times `a` | `{"at":null,"problem":"scope cannot be built","reason":"value too large"}` |
+| Outcomes: the one string of 65,534 times `a` | Built |
+| Outcomes: `{"form":"bool"}` inside 33 tuples of one item each | `{"at":null,"problem":"scope cannot be built","reason":"value too deep"}` |
+
+Largest depth of a description: `IDS` 0, `LISTS` 1, a list of `LISTS` 2, a list of `{"form":"bool"}` with `max_len` 0 has 1, `{"form":"values","values":[[1,[2]],3]}` 2, a tuple of an int and `LISTS` 2, a record with one field of `{"form":"bool"}` 1, and a tuple with no items 1.
+
+### 10.9 Problem records of stage 2
+
+Each record is shown without its line feed. The number of bytes includes the line feed.
+
+| Record | Bytes | Exit status |
+| --- | --- | --- |
+| `{"option":"--source","problem":"input file cannot be used"}` | 60 | 2 |
+| `{"option":"--source","problem":"document is not valid"}` | 56 | 2 |
+| `{"problem":"profile does not fit this gate"}` | 45 | 2 |
+| `{"problem":"module mismatch"}` | 30 | 2 |
+| `{"column":null,"line":null,"message":"the function distinct is missing","option":"--module","problem":"source does not load","step":"functions"}` | 145 | 2 |
+| `{"option":"--scope","problem":"unknown object"}` | 48 | 2 |
+| `{"option":"--scope","problem":"wrong kind of object"}` | 54 | 2 |
+| `{"problem":"out of range"}` | 27 | 2 |
+| `{"problem":"workers unavailable"}` | 34 | 4 |
+| `{"at":17,"problem":"no result"}` | 32 | 4 |
+| `{"at":null,"problem":"no result"}` | 34 | 4 |
+| `{"problem":"time limit reached"}` | 33 | 4 |
+
+### 10.10 The version record of a gate of stage 2
+
+```
+{"format":1,"go":"go1.26.10-X:nodwarf5","interpreter":"v0.0.0-20261021141710-4f4267fb140d","revision":"d59e3c1c9774fd80242256ea9d79e14b626dc7db","version":"0.2.0-dev"}
+```
+
 ## Changes to earlier stages
 
-None.
+Stage 2 makes these changes to the text of stage 1.
+
+1. Section 1.3, added after the table. A process that was ended by a signal has no exit status of the table, and it gives no assurance that it read its input to the end.
+   - When the Go runtime itself fails, the gate ends by the signal SIGABRT and writes no core file. Examples are memory that ran out and a fault inside the runtime. A process can also be ended by another signal from outside.
+   - A command that writes one record: the caller has a result only with the complete record and the exit status that goes with it.
+   - `judge`: each verdict line that is complete, with its line feed, stands for its input line. A line without its line feed is dropped. A caller that needs every verdict needs exit status 0 and one verdict for each input line.
+   - A command that writes to a store can have written before it was ended. Section 2.4 says what that leaves.
+2. Section 1.2, added to the paragraph on standard error. The text that the Go runtime writes when it fails is not written by the gate's own code. The rule on printable ASCII does not hold for it.
+3. Section 2.3 and the row `evidence missing` of section 1.4. When the name of an object comes from the command line and no file is at its place, the problem is `unknown object` (section 9.2), with exit status 2. `evidence missing` stays the problem for an object that another object or a file of the store names, and for an object that is there and cannot be used.
+4. The first line of the document names stages 1 and 2, and the table of stages is unchanged.

@@ -1,12 +1,12 @@
 # Data format
 
-Revision 1. Format number 1.
+Revision 2. Format number 1.
 
 This document fixes how the tool writes and names its data: values, hashes, scopes, tables, the two exact checks, their verdicts, and the sample stream. Two independent programs implement it, the gate and a second checker. They must agree byte for byte.
 
 A change to this document makes a new revision. A change that alters a byte of any document, hash or verdict also raises the format number, and both programs change together.
 
-Revision 1 covers finite scopes: functions and event handlers whose cases can all be listed. Section 15 names what is left for later revisions. The store of the gate, its other commands and its other documents are described in `interface.md`.
+This revision covers finite scopes: functions and event handlers whose cases can all be listed. Section 15 names what is left for later revisions. Section 16 lists what each revision changed. The store of the gate, its other commands and its other documents are described in `interface.md`.
 
 ## Terms
 
@@ -450,7 +450,7 @@ The arguments come in pairs: the name of an option, then its value. The pairs ma
 | `--max-monitor-states` | 1000 | The states of a scope monitor |
 | `--max-combinations` | 200000 | The combinations of one handler check |
 
-The value of a limit is a whole number of at least 1, written in decimal digits with no sign and no leading zero. Every limit is inclusive: a quantity that equals its limit is accepted.
+The value of a limit is a whole number of at least 1, written in decimal digits with no sign and no leading zero. A limit is at most 9007199254740991, the largest whole number of section 1. The depth limit is at most 10000. A larger value is a wrong command line. Every limit is inclusive: a quantity that equals its limit is accepted.
 
 The command line is wrong when a required option is missing, an option is given twice, a name is not in this section, a name has no value, or the value of a limit is not as stated. Then the command writes this one line and ends with exit status 2. It reads no file.
 
@@ -479,6 +479,8 @@ For each line, in order, the command writes one verdict:
 3. A line that is not an artifact table of the kind that fits the scope, or that is not well formed by section 7.4 or 9.4, is `malformed`.
 4. Otherwise the check of section 8 or 10 runs and gives the verdict.
 
+Before waiting for more standard input, the command has written to standard output one verdict, in order, for every line whose line feed it has read. At end of input, any nonempty final line without a line feed also receives one verdict. Several verdicts may be written together. So a caller may send one line, wait for its verdict, and then send the next.
+
 ### 11.4 How the command ends
 
 | Exit status | When |
@@ -489,6 +491,8 @@ For each line, in order, the command writes one verdict:
 | 5 | A fault inside the program |
 
 Standard error carries explanations for people. Its content is not fixed, and nothing depends on it.
+
+A process that was ended by a signal has no exit status of this section, and it gives no assurance that it read its input to the end. Each verdict line that is complete, with its line feed, stands for its input line. A line without its line feed is dropped. A caller that needs every verdict needs exit status 0 and one verdict for each input line.
 
 ### 11.5 Verdicts
 
@@ -558,7 +562,7 @@ A stream has 2^64 blocks. A program stops with an error before the block number 
 
 The numbers are exactly uniform only if the bytes of the stream are independent and uniform. Bytes that come from a hash of a random seed are not exactly so. This document only fixes the numbers. A revision that builds a statistical claim on a stream must state that assumption next to the claim.
 
-Revision 2 builds the samplers for large scopes on these two functions.
+A later revision builds the samplers for large scopes on these two functions.
 
 ## 13. Worked examples
 
@@ -965,6 +969,58 @@ Standard input holds seven lines. Each of the first six is followed by one line 
 - With an input of one line feed the output is one line, `{"verdict":"malformed"}`.
 - With `--max-bytes 299` the tables file is over the limit. The output is the one line `{"document":"tables","problem":"unusable"}`, and the exit status is 2. With `--max-bytes 233` the line names `scope`.
 
+### 13.9 Limits on the command line, and a value too long to build
+
+The values of a limit, with the files of section 13.7:
+
+| Options | Result |
+| --- | --- |
+| `--max-cases 9007199254740991`, and the same value for each other limit apart from the depth limit | Accepted |
+| `--max-cases 9007199254740992`, and `--max-cases 99999999999999999999` | The usage line, exit status 2 |
+| `--max-depth 10000` | Accepted |
+| `--max-depth 10001` | The usage line, exit status 2 |
+| `--max-bytes 0`, `--max-cases 01`, and `--max-elements abc` | The usage line, exit status 2 |
+
+A long value. The scope has one case: the string of 3,000,000,000 times `a`. Its count is 1 and its largest size is 3,000,000,002. A check never needs the string itself, so a program must not build it or loop over its length.
+
+The scope, 170 bytes, hash `9ae8de9a9198d6634caff95a861c7480544553fa0a991009aa714b36b5a67c2e`:
+
+```
+{"filter":null,"format":1,"inputs":{"alphabet":"a","form":"string","max_len":3000000000,"min_len":3000000000},"kind":"function","outcomes":{"form":"bool"},"type":"scope"}
+```
+
+The tables, 176 bytes, hash `19b760f4dee9732c91d40e2b3c2cd410159f89a5e0756fdf3bad5c4c1a883510`:
+
+```
+{"clauses":[{"about":"value","name":"gives true","rows":["01"]}],"format":1,"scope":"9ae8de9a9198d6634caff95a861c7480544553fa0a991009aa714b36b5a67c2e","type":"function-tables"}
+```
+
+The coverage, 117 bytes, hash `a396bea3ec4970d51de21067237ccbafa5da6c6cc1d4ef9588f9df0f04d3ad16`:
+
+```
+{"format":1,"open":"0","tables":"19b760f4dee9732c91d40e2b3c2cd410159f89a5e0756fdf3bad5c4c1a883510","type":"coverage"}
+```
+
+Standard input, two lines, 329 bytes with the line feeds, SHA-256 `11453da60e0b41bb3a8b7f7b4df4d3f701c3d5af23b0145df3d1f4f2e6aa9b33`:
+
+```
+{"format":1,"outcomes":[{"kind":"value","value":true}],"scope":"9ae8de9a9198d6634caff95a861c7480544553fa0a991009aa714b36b5a67c2e","type":"function-artifact-table"}
+{"format":1,"outcomes":[{"kind":"value","value":false}],"scope":"9ae8de9a9198d6634caff95a861c7480544553fa0a991009aa714b36b5a67c2e","type":"function-artifact-table"}
+```
+
+Standard output with the value size limit 4,000,000,000: two lines, 452 bytes with the line feeds, SHA-256 `523970716641dfaaa9a1dfa450ab9a3dd22b9a880773ccc498ad61daf9a1a6db`:
+
+```
+{"clauses":[{"name":"gives an outcome","status":"established"},{"name":"gives true","status":"established"}],"covered":1,"table":"30f202ab3b0912f103afd55a3f47d45f6ee91517e44078eb4aa888d6ef6e3c32","verdict":"accepted"}
+{"clauses":[{"name":"gives an outcome","status":"established"},{"count":1,"first":0,"name":"gives true","status":"refuted"}],"covered":1,"table":"7d07639024b914e311210c1534110f417bc474777e577cf6f622f7055aae5077","verdict":"rejected"}
+```
+
+With the default limits the scope is unusable, because its largest size is over the value size limit:
+
+```
+{"document":"scope","problem":"unusable"}
+```
+
 ## 14. Limits
 
 | Limit | Default | What it bounds | When it is passed |
@@ -978,7 +1034,7 @@ Standard input holds seven lines. Each of the first six is followed by one line 
 | Monitor state limit | 1,000 | The states of a scope monitor | The scope is unusable |
 | Combination limit | 200,000 | The combinations of one handler check | The verdict is `incomplete` when one more is needed |
 
-Every limit is a whole number of at least 1, and every limit is inclusive. No setting means "no limit".
+Every limit is a whole number from 1 to 9007199254740991, except the depth limit, which is a whole number from 1 to 10000. Every limit is inclusive. No setting means "no limit".
 
 The limits are independent of each other. Tables within the case limit and the pair limit can still pass the byte limit, because a clause holds one character for each pair. Tables with `c` value clauses over `P` pairs have more than `c * P` bytes. So with the default limits, tables at the pair limit cannot hold more than 13 value clauses.
 
@@ -986,7 +1042,20 @@ Nothing is ever cut short to fit a limit. A document over a limit is unusable as
 
 ## 15. Left for later revisions
 
-- Scopes that cannot be listed. Revision 2 adds descriptions for them, samplers and strata built on the sample stream of section 12, and the documents of tested calls and audits. If a document has to carry the bound 2^53 of section 12, revision 2 gives it an encoding.
+- Scopes that cannot be listed. A later revision adds descriptions for them, samplers and strata built on the sample stream of section 12, and the documents of tested calls and audits. If a document has to carry the bound 2^53 of section 12, that revision gives it an encoding.
 - Allowed errors in a handler. In this revision an error step of a handler always breaks the built-in clause. A revision that lets a handler agreement allow an error must also say whether the session goes on after the error, and in which state.
 
 The store of the gate, its commands other than `judge` and the documents it writes are described in `interface.md`. That document can change without a new revision of this one, as long as no byte of a document, hash or verdict defined here changes.
+
+## 16. Revisions
+
+Revision 1 is the first frozen text.
+
+Revision 2 changes no byte of any document, hash or verdict, so the format number stays 1. It settles four points where the words of revision 1 allowed two readings:
+
+1. Section 11.1 and section 14: a limit is at most 9007199254740991.
+2. Section 11.1 and section 14: the depth limit is at most 10000.
+3. Section 11.3: a verdict is written before the command waits for more input.
+4. Section 11.4: what a caller has when the process was ended by a signal.
+
+It adds the worked examples of section 13.9. In sections 12 and 15, "revision 2" became "a later revision", because large scopes are not part of this revision.
