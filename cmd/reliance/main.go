@@ -1,3 +1,9 @@
+// The runtime names its memory mappings with prctl(PR_SET_VMA) on kernels
+// that support it. That call is not on the worker's list of allowed system
+// calls, so a restricted worker would make it after the restriction.
+
+//go:debug decoratemappings=0
+
 // Command reliance is the gate. Every command except judge writes exactly
 // one record to standard output and ends with the exit status of
 // docs/interface.md section 1.3.
@@ -15,6 +21,7 @@ import (
 
 	"reliance/internal/format"
 	"reliance/internal/store"
+	"reliance/internal/worker"
 )
 
 // The exit statuses of docs/interface.md section 1.3.
@@ -36,6 +43,11 @@ func main() {
 	// output ends with exit status 4, and a failed line for people changes
 	// nothing.
 	signal.Ignore(syscall.SIGPIPE)
+	// The worker mode of docs/interface.md section 7. No command table and
+	// no usage text names it, and ChildMain never returns.
+	if len(os.Args) >= 2 && os.Args[1] == "worker-linux-amd64-1" {
+		worker.ChildMain(os.Args[2:])
+	}
 	if err := harden(); err != nil {
 		say(os.Stderr, "reliance: the process cannot be protected: "+err.Error())
 		if len(os.Args) < 2 || os.Args[1] != "judge" {

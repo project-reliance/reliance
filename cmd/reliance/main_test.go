@@ -45,6 +45,9 @@ func TestUsage(t *testing.T) {
 		{"store"},
 		{"store", "other"},
 		{"Version"},
+		// The worker mode is not a command: only main takes it.
+		{"worker-linux-amd64-1"},
+		{"worker-linux-amd64-1", "scope-module", "1000000", "65536", "536870912"},
 	} {
 		expect(t, fmt.Sprint(args), runArgs(nil, args...), usage, 2)
 	}
