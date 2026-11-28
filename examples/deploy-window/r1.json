@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "type": "agreement-source",
+  "request": "Engineers can deploy from 9 to 5 on weekdays, unless there is a release freeze. Admins can deploy at any time.",
+  "scope": "3d4783dc1c1b3087b40b62fb6215a411476d3e69d983047d1b45cc4fabd3d1c3",
+  "module": "3b0186e8a6c9ff2b6bcd1f60c826a2a68fb9ea0c8f8535ab3f63279ffd2fb44a",
+  "clauses": [
+    {
+      "name": "matches the reading",
+      "about": "value",
+      "predicate": "matches_reading",
+      "statement": "Admins may deploy at any time, also during a release freeze, engineers may deploy Monday to Friday from 09:00 up to but not including 17:00 when there is no freeze, and contractors may never deploy."
+    }
+  ],
+  "notes": "Reading 1 of 4: a freeze does not stop admins, and the last time an engineer may deploy is 16:30."
+}
