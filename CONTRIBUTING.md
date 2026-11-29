@@ -1,6 +1,8 @@
 # Contributing
 
-Bug reports, test cases and fixes are welcome. reliance is a proof of concept, so expect its interfaces to change.
+reliance is an open experiment in checking code that coding assistants write against an agreement that a person approved. Questions, ideas, experiments, bug reports, test cases and fixes are all welcome. It is a proof of concept, so expect its interfaces to change.
+
+The README lists [ways to help](README.md#ways-to-help), including open questions that nobody has answered yet.
 
 ## Before you start
 
