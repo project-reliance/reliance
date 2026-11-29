@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+          cache: true
+      # The gate runs with module downloads turned off, so the pinned module
+      # must be in the module cache first. go.sum checks what is downloaded.
+      - name: Download modules
+        run: go mod download
+      - name: Gate
+        run: make gate

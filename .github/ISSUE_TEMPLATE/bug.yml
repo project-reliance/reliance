@@ -1,0 +1,37 @@
+name: Bug report
+description: Report behavior that differs from docs/format.md, docs/interface.md or the README.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The output of git rev-parse --short HEAD.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Name the section of the specification if one applies.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Commands and input documents. Remove credentials and private code.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system and the output of go version.
