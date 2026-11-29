@@ -468,6 +468,119 @@ func TestCallReplyInvalid(t *testing.T) {
 	}
 }
 
+// holdingHandler answers each request only after release is closed, so a
+// test can keep connections in service. Each request that arrives sends on
+// entered.
+type holdingHandler struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *holdingHandler) Handle(peer uint32, request format.Value) format.Value {
+	h.entered <- struct{}{}
+	<-h.release
+	return (&echo{}).Handle(peer, request)
+}
+
+// setConnLimits sets the limits of the connections served at one time for
+// one test.
+func setConnLimits(t *testing.T, total, perUID int) {
+	savedTotal, savedPerUID := maxConns, maxConnsPerUID
+	maxConns, maxConnsPerUID = total, perUID
+	t.Cleanup(func() { maxConns, maxConnsPerUID = savedTotal, savedPerUID })
+}
+
+// askOnce sends the bytes on a new connection and gives every byte the
+// server writes until it closes. Unlike exchange it can run in its own
+// goroutine.
+func askOnce(path string, send []byte, wait time.Duration) ([]byte, error) {
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	go c.Write(send)
+	if err := c.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		return nil, err
+	}
+	got, err := io.ReadAll(c)
+	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		return got, err
+	}
+	return got, nil
+}
+
+// A connection over the limit of all connections, or over the limit of
+// one uid, is closed with no reply, while the held connections still get
+// their replies. Once they end, a new connection is served. Every
+// connection of a test comes from the uid of the test, so the smaller
+// limit is the one that is reached.
+func TestServeBoundsConnections(t *testing.T) {
+	tests := []struct {
+		name          string
+		total, perUID int
+	}{
+		{"over the limit of all connections", 2, 8},
+		{"over the limit of one uid", 8, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setConnLimits(t, tc.total, tc.perUID)
+			h := &holdingHandler{entered: make(chan struct{}, 16), release: make(chan struct{})}
+			path := startServer(t, h)
+			var once sync.Once
+			free := func() { once.Do(func() { close(h.release) }) }
+			// This cleanup runs before the server stops, so Serve can end.
+			t.Cleanup(free)
+
+			type result struct {
+				got []byte
+				err error
+			}
+			held := make([]chan result, 2)
+			for i := range held {
+				held[i] = make(chan result, 1)
+				go func() {
+					got, err := askOnce(path, []byte(requestRead+"\n"), 30*time.Second)
+					held[i] <- result{got, err}
+				}()
+			}
+			for range held {
+				select {
+				case <-h.entered:
+				case <-time.After(10 * time.Second):
+					t.Fatal("a held connection did not reach the handler in 10 seconds")
+				}
+			}
+
+			start := time.Now()
+			got, err := askOnce(path, []byte(requestRead+"\n"), 5*time.Second)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("the connection over the limit got %q, %v; want it closed with no reply", got, err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("the connection over the limit was closed after %v, not at once", took)
+			}
+
+			free()
+			for _, ch := range held {
+				select {
+				case r := <-ch:
+					if r.err != nil || string(r.got) != echoed(requestRead) {
+						t.Fatalf("a held connection got %q, %v; want %q", r.got, r.err, echoed(requestRead))
+					}
+				case <-time.After(30 * time.Second):
+					t.Fatal("a held connection got no reply in 30 seconds")
+				}
+			}
+			got, err = askOnce(path, []byte(requestRead+"\n"), 5*time.Second)
+			if err != nil || string(got) != echoed(requestRead) {
+				t.Fatalf("a connection after the held ones ended got %q, %v; want %q", got, err, echoed(requestRead))
+			}
+		})
+	}
+}
+
 func TestServeEndsWhenListenerCloses(t *testing.T) {
 	path := filepath.Join(shortDir(t), "s.sock")
 	l, err := Listen(path, os.Getgid())

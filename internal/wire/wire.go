@@ -41,6 +41,15 @@ var requestTimeout = RequestTimeout
 // cannot keep a connection open.
 var replyTimeout = 30 * time.Second
 
+// The limits of the connections that Serve serves at one time: all of
+// them, and those of one uid. A connection over either limit is closed
+// before any byte of it is read, so a flood of connections cannot make the
+// service hold more than this many request buffers. Tests make them small.
+var (
+	maxConns       = 64
+	maxConnsPerUID = 8
+)
+
 // umaskMu keeps two calls of Listen from changing the file creation mask of
 // the process at the same time. The mask belongs to the whole process, so a
 // file or directory that another goroutine makes during the bind gets the
@@ -102,11 +111,13 @@ func shareWithGroup(path string, gid int) error {
 }
 
 // Serve accepts connections until the listener closes, and answers each
-// one on its own. It returns nil when the listener is closed, after every
-// connection it accepted has ended.
+// one on its own. It serves at most maxConns connections at one time, and
+// at most maxConnsPerUID of one uid. It returns nil when the listener is
+// closed, after every connection it accepted has ended.
 func Serve(l *net.UnixListener, h Handler) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	limits := &connLimits{total: maxConns, perUID: maxConnsPerUID, byUID: map[uint32]int{}}
 	var pause time.Duration
 	for {
 		c, err := l.AcceptUnix()
@@ -121,11 +132,54 @@ func Serve(l *net.UnixListener, h Handler) error {
 			continue
 		}
 		pause = 0
+		// The uid comes from the kernel before any byte of the request is
+		// read. A connection over a limit gets no read and no reply.
+		peer, err := peerUID(c)
+		if err != nil || !limits.take(peer) {
+			c.Close()
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			serveConn(c, h)
+			defer c.Close()
+			// The count ends before the close, so a client that has seen the
+			// end of its reply finds its place free.
+			defer limits.give(peer)
+			serveConn(c, peer, h)
 		}()
+	}
+}
+
+// connLimits counts the connections in service, in all and for each uid.
+type connLimits struct {
+	mu            sync.Mutex
+	total, perUID int // the limits, read once when Serve starts
+	all           int
+	byUID         map[uint32]int
+}
+
+// take counts one more connection of peer. It reports false, and counts
+// nothing, when that connection would be over a limit.
+func (l *connLimits) take(peer uint32) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.all >= l.total || l.byUID[peer] >= l.perUID {
+		return false
+	}
+	l.all++
+	l.byUID[peer]++
+	return true
+}
+
+// give ends the count of one connection of peer.
+func (l *connLimits) give(peer uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.all--
+	l.byUID[peer]--
+	if l.byUID[peer] == 0 {
+		delete(l.byUID, peer)
 	}
 }
 
@@ -136,14 +190,10 @@ func requestLimits() format.Limits {
 	return lim
 }
 
-// serveConn answers one connection and closes it.
-func serveConn(c *net.UnixConn, h Handler) {
-	defer c.Close()
+// serveConn answers one connection of the account peer. The caller closes
+// it.
+func serveConn(c *net.UnixConn, peer uint32, h Handler) {
 	if err := c.SetReadDeadline(time.Now().Add(requestTimeout)); err != nil {
-		return
-	}
-	peer, err := peerUID(c)
-	if err != nil {
 		return
 	}
 	frame, status := readFrame(c, MaxRequest)
