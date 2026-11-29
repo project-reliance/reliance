@@ -23,6 +23,21 @@ const maxCandidates = 64
 // scope. The Start of the service starts it like the other two roles.
 const roleScopeModule tabulate.Role = "scope-module"
 
+// oneOutcomeDetail is the detail of the refusal of an answer that names
+// more than one outcome.
+const oneOutcomeDetail = "this stage allows one outcome per case, because a case with more than one allowed outcome cannot be adopted"
+
+// mayChoose refuses an answer that names more than one outcome. Such an
+// answer allows more than one outcome on its case, which adoption rule 3
+// refuses (section 16), and a decision cannot be replaced in this stage, so
+// the task could never be adopted.
+func mayChoose(chosen []format.Outcome) error {
+	if len(chosen) > 1 {
+		return refuseWith("request invalid", oneOutcomeDetail)
+	}
+	return nil
+}
+
 func (c *call) propose(r proto.Propose) (any, error) {
 	if r.Open != nil {
 		return c.open(r)
@@ -268,6 +283,9 @@ func (c *call) answer(r proto.Propose, st *taskState) (any, error) {
 	}
 	var chosen []agreement.Outcome
 	if !r.Answer.Later {
+		if err := mayChoose(r.Answer.Chosen); err != nil {
+			return nil, err
+		}
 		if chosen, err = toOutcomes(st.sc, r.Answer.Chosen); err != nil {
 			return nil, err
 		}
@@ -376,6 +394,9 @@ func (c *call) decide(r proto.Decide) (any, error) {
 	if r.Later {
 		ds = []agreement.Decision{agreement.Defer(q, next)}
 	} else {
+		if err := mayChoose(r.Chosen); err != nil {
+			return nil, err
+		}
 		chosen, err := toOutcomes(st.sc, r.Chosen)
 		if err != nil {
 			return nil, err

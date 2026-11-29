@@ -1,6 +1,7 @@
 package service
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,63 @@ func TestDrafts(t *testing.T) {
 	// Its name can never be opened again.
 	f.refused(assistant1, proto.Propose{Project: project, Task: taskName,
 		Open: &proto.Open{Request: deployRequest, ScopeSource: decodeExample(t, "scope.json")}}, "task exists")
+}
+
+// wantOneOutcome is the detail of the refusal of an answer that names more
+// than one outcome.
+const wantOneOutcome = "this stage allows one outcome per case, because a case with more than one allowed outcome cannot be adopted"
+
+// registry gives the registry of the store.
+func (f *fixture) registry() *layer.Registry {
+	f.t.Helper()
+	reg, err := layer.ReadRegistry(f.st)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return reg
+}
+
+// An answer that names more than one outcome is refused, from the
+// maintainer and from an assistant, because a case with more than one
+// allowed outcome can never be adopted in this stage. An answer with one
+// outcome works as before.
+func TestOneOutcomePerAnswer(t *testing.T) {
+	f := newFixture(t, false)
+	last := f.openDraft()
+	both := []format.Outcome{valueFalse, valueTrue}
+	before := f.registry()
+	for _, tc := range []struct {
+		name string
+		peer uint32
+		req  any
+	}{
+		{"decide", maintainerUID, proto.Decide{Project: project, Task: taskName, Expects: last.Head, Case: 82, Chosen: both}},
+		{"relayed answer", assistant1, proto.Propose{Project: project, Task: taskName, Expects: last.Head,
+			Answer: &proto.Answer{Case: 82, Chosen: both}}},
+	} {
+		ref := f.refused(tc.peer, tc.req, "request invalid")
+		if ref.Detail == nil || *ref.Detail != wantOneOutcome {
+			t.Fatalf("%s: the detail is %v", tc.name, ref.Detail)
+		}
+		rv := f.ok(maintainerUID, proto.Review{Project: project, Task: taskName}).(proto.ReviewReply)
+		if rv.Head != last.Head || len(rv.Relayed) != 0 {
+			t.Fatalf("%s: the head is %s with %d relays, want %s with none", tc.name, rv.Head, len(rv.Relayed), last.Head)
+		}
+		if after := f.registry(); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s: the registry changed from %+v to %+v", tc.name, before, after)
+		}
+	}
+
+	// A decision with one outcome, then a relayed answer with one outcome
+	// and the maintainer's confirmation of it.
+	d := f.ok(maintainerUID, proto.Decide{Project: project, Task: taskName, Expects: last.Head, Case: 82,
+		Chosen: []format.Outcome{valueFalse}}).(proto.HeadReply)
+	relay := f.ok(assistant1, proto.Propose{Project: project, Task: taskName, Expects: d.Head,
+		Answer: &proto.Answer{Case: 144, Chosen: []format.Outcome{valueFalse}}}).(proto.ProposeReply)
+	confirms := 6
+	d = f.ok(maintainerUID, proto.Decide{Project: project, Task: taskName, Expects: relay.Head, Case: 144,
+		Chosen: []format.Outcome{valueFalse}, Confirms: &confirms}).(proto.HeadReply)
+	f.ok(maintainerUID, proto.Freeze{Project: project, Task: taskName, Expects: d.Head})
 }
 
 // A draft with more readings than it may have, and a scope source that is
