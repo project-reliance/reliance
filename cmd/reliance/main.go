@@ -96,6 +96,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 	switch {
 	case len(args) >= 1 && (args[0] == "accept" || args[0] == "call" || args[0] == "layer"):
 		return runLayerCommand(args, stdout, stderr)
+	case len(args) >= 1 && args[0] == "service":
+		return runService(args[1:], stdout, stderr)
 	case len(args) >= 1 && args[0] == "version":
 		return runVersion(args[1:], stdout, stderr)
 	case len(args) >= 2 && args[0] == "store" && args[1] == "init":
