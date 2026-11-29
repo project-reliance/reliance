@@ -19,10 +19,12 @@ die() {
 	exit 1
 }
 
-# Step 1: check before the first change.
+# Step 1: check before the first change. The account is dedicated to the
+# service, and its workers take the name "exe", so any process of the
+# account counts.
 [ "$(id -u)" -eq 0 ] || die "run this as root"
-if pgrep -u "$SERVICE" -x reliance >/dev/null 2>&1; then
-	die "a reliance program runs as $SERVICE; stop the service first"
+if pgrep -u "$SERVICE" >/dev/null 2>&1; then
+	die "a process runs as $SERVICE; stop the service first"
 fi
 
 # Step 2: the places and the programs, by their fixed paths.

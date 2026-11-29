@@ -98,8 +98,10 @@ say "running demo/setup.sh"
 #
 # stop_service sends SIGTERM to the service's process, which is sudo and
 # passes it on, and waits up to STOP_DEADLINE seconds for it to end. A
-# service that has not ended by then is killed, with every reliance process
-# of the service account, so the run never hangs on it. The stop is clean,
+# service that has not ended by then is killed, with every process of the
+# service account, so the run never hangs on it. The account is dedicated
+# to the service, and its workers take the name "exe", so no name is
+# matched. The stop is clean,
 # and the function gives status 0, only when the process ended in time with
 # status 0 and service.json is exactly the one line {"stopped":true}.
 service_pid=
@@ -117,7 +119,7 @@ stop_service() {
 	if kill -0 "$pid" 2>/dev/null; then
 		say "the service did not end within $STOP_DEADLINE seconds; killing it"
 		kill -KILL "$pid" 2>/dev/null || true
-		pkill -KILL -u "$SERVICE" -x reliance || true
+		pkill -KILL -u "$SERVICE" || true
 		wait "$pid" || true
 		return 1
 	fi

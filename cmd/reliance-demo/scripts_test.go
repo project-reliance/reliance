@@ -417,8 +417,8 @@ func TestStopServiceWithinADeadline(t *testing.T) {
 			}
 			log, err := os.ReadFile(filepath.Join(dir, "pkill.log"))
 			switch {
-			case tc.killed && string(log) != "-KILL -u rltest-service -x reliance\n":
-				t.Errorf("pkill was called with %q, want the reliance processes of the service account: %v", log, err)
+			case tc.killed && string(log) != "-KILL -u rltest-service\n":
+				t.Errorf("pkill was called with %q, want every process of the service account: %v", log, err)
 			case !tc.killed && err == nil:
 				t.Errorf("pkill was called for a service that ended: %q", log)
 			}
@@ -427,6 +427,112 @@ func TestStopServiceWithinADeadline(t *testing.T) {
 			}
 			if took > 10*time.Second {
 				t.Errorf("the stop took %v with a deadline of 1 second", took)
+			}
+		})
+	}
+}
+
+// A worker of the service takes the name "exe", so run.sh and teardown.sh
+// match every process of the service account, not the name reliance.
+func TestScriptsMatchEveryServiceProcess(t *testing.T) {
+	all := scripts(t)
+	for name, want := range map[string]string{"run.sh": `pkill -KILL -u "$SERVICE" || true`, "teardown.sh": `if pgrep -u "$SERVICE" >/dev/null 2>&1; then`} {
+		found := false
+		for _, line := range code(all[name]) {
+			if strings.Contains(line, "pkill") || strings.Contains(line, "pgrep") {
+				if strings.TrimSpace(line) != want {
+					t.Errorf("%s: %s, want %s", name, strings.TrimSpace(line), want)
+				}
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s matches no process of the service account", name)
+		}
+	}
+}
+
+// attacks.sh runs as root, and the folder of the fake server's log belongs
+// to an assistant account, so the log is read as that account and never
+// by root. Every line that names the log either gives it to the fake server
+// or reads it through run_as.
+func TestAttacksReadTheFakeLogAsItsOwner(t *testing.T) {
+	text, ok := scripts(t)["attacks.sh"]
+	if !ok {
+		t.Fatal("attacks.sh is not there")
+	}
+	const read = `run_as "$ASSISTANT_B" /usr/bin/cat -- "$tmp/fake/log"`
+	reads := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") || !strings.Contains(line, "fake/log") {
+			continue
+		}
+		switch {
+		case strings.Contains(line, read):
+			reads++
+		case strings.Contains(line, `--log "$tmp/fake/log"`):
+		default:
+			t.Errorf("attacks.sh names the log of the fake server outside a read as its owner: %s", strings.TrimSpace(line))
+		}
+	}
+	if reads != 1 {
+		t.Errorf("attacks.sh reads the log of the fake server as its owner %d times, want once", reads)
+	}
+}
+
+// public_key of setup.sh reads the maintainer's public key file as the
+// maintainer and gives the type and the key of its first line, only when
+// they are "ssh-ed25519 " and base64. run_as is a stub here that runs the
+// program as the test's own account.
+func TestSetupReadsThePublicKeyAsTheMaintainer(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is missing")
+	}
+	publicKey := shellFunction(t, "setup.sh", "public_key")
+	if !strings.Contains(publicKey, `run_as "$MAINTAINER" /usr/bin/cat -- "$1"`) {
+		t.Fatalf("public_key does not read the file as the maintainer:\n%s", publicKey)
+	}
+	stub := "run_as() {\n\tprintf '%s\\n' \"$1\" >>\"$STUB_LOG\"\n\tshift\n\t\"$@\"\n}\n"
+	// A text of every kind of base64 character, not a real key.
+	blob := strings.Repeat("AbZz09+/", 8)
+	tests := []struct {
+		name, text, want string
+	}{
+		{"a key with a comment", "ssh-ed25519 " + blob + " maint@host\n", "ssh-ed25519 " + blob},
+		{"a key with padding", "ssh-ed25519 AAAA+/09==\n", "ssh-ed25519 AAAA+/09=="},
+		{"only the first line counts", "ssh-ed25519 " + blob + "\nssh-ed25519 \"x\"\n", "ssh-ed25519 " + blob},
+		{"a quote", `ssh-ed25519 AAAA","accounts":[` + "\n", ""},
+		{"a comma", "ssh-ed25519 AAA,B\n", ""},
+		{"another type", "ssh-rsa " + blob + "\n", ""},
+		{"no key", "ssh-ed25519\n", ""},
+		{"three padding signs", "ssh-ed25519 AAAA===\n", ""},
+		{"padding inside", "ssh-ed25519 AA=AA\n", ""},
+		{"a byte that is not ASCII", "ssh-ed25519 AAAAé\n", ""},
+		{"a bad first line", "ssh-ed25519 AA\"\nssh-ed25519 " + blob + "\n", ""},
+		{"an empty file", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "id_ed25519.pub")
+			if err := os.WriteFile(path, []byte(tc.text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			script := "set -euo pipefail\nreadonly MAINTAINER=rltest-maint\n" + stub + publicKey + "public_key \"$1\"\n"
+			cmd := exec.CommandContext(ctx, bash, "-c", script, "setup", path)
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "STUB_LOG=" + filepath.Join(dir, "run_as.log")}
+			out, err := cmd.Output()
+			switch {
+			case tc.want == "" && err == nil:
+				t.Errorf("public_key gave %q", out)
+			case tc.want != "" && (err != nil || string(out) != tc.want+"\n"):
+				t.Errorf("public_key gave %q, %v; want %q", out, err, tc.want)
+			}
+			if log, err := os.ReadFile(filepath.Join(dir, "run_as.log")); err != nil || string(log) != "rltest-maint\n" {
+				t.Errorf("run_as ran for %q, %v; want the maintainer once", log, err)
 			}
 		})
 	}

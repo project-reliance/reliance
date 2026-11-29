@@ -44,6 +44,18 @@ run_as() {
 	/usr/bin/sudo -n -u "$account" "$program" "$@"
 }
 
+# public_key PATH: the type and the key of the first line of the public key
+# file PATH. The maintainer reads the file, so root follows no link that the
+# account put there. It fails unless the text is "ssh-ed25519 " and base64
+# alone, so it can add nothing else to the trust file. The characters are
+# written out, so no locale changes what a range means.
+public_key() {
+	local line pattern='^ssh-ed25519 [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/]+={0,2}$'
+	line=$(run_as "$MAINTAINER" /usr/bin/cat -- "$1" | awk 'NR == 1 { print $1 " " $2 }') || return 1
+	[[ $line =~ $pattern ]] || return 1
+	printf '%s\n' "$line"
+}
+
 # in_group ACCOUNT GROUP: whether the account is a member of the group.
 in_group() {
 	[[ " $(id -nG "$1") " == *" $2 "* ]]
@@ -100,11 +112,7 @@ else
 fi
 say "setting the mode of $key to 0600"
 run_as "$MAINTAINER" /usr/bin/chmod 0600 "$key"
-public=$(awk 'NR == 1 { print $1 " " $2 }' "$key.pub")
-case $public in
-"ssh-ed25519 "?*) ;;
-*) die "$key.pub does not hold an ed25519 public key" ;;
-esac
+public=$(public_key "$key.pub") || die "$key.pub does not hold an ed25519 public key"
 say "the maintainer's public key: $public"
 
 # Step 4: the places of section 19.1, with their owners and modes.

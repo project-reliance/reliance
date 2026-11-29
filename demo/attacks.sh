@@ -235,7 +235,7 @@ with_service() {
 }
 
 without_service() {
-	local out status
+	local out status log
 
 	say "9. the build with the service stopped"
 	outcome out status run_as "$BUILD" "$BIN/reliance" accept --task "$TASK" --source "$tmp/b-fixed.star"
@@ -273,9 +273,13 @@ without_service() {
 	kill -TERM "$fake_pid"
 	wait "$fake_pid" || true
 	fake_pid=
-	say "the log of the fake server: $(tr '\n' ' ' <"$tmp/fake/log")"
-	if [ "$(sed -n 1p "$tmp/fake/log")" = "connection 1: 0 bytes" ]; then pass "reliance accept sent nothing to the fake server"; else fail "the first connection to the fake server was not an empty one from reliance accept"; fi
-	if sed -n 2p "$tmp/fake/log" | grep -qE '^connection 2: [1-9][0-9]* bytes$'; then pass "control: the fake server counts the bytes of a client that sends"; else fail "control: the fake server saw no bytes of the control client"; fi
+	# The folder of the log belongs to the assistant account, which could
+	# put a link there in place of the log. So the account reads its own
+	# log, and root never opens a file in that folder.
+	log=$(run_as "$ASSISTANT_B" /usr/bin/cat -- "$tmp/fake/log") || log=
+	say "the log of the fake server: ${log//$'\n'/ }"
+	if [ "$(printf '%s\n' "$log" | sed -n 1p)" = "connection 1: 0 bytes" ]; then pass "reliance accept sent nothing to the fake server"; else fail "the first connection to the fake server was not an empty one from reliance accept"; fi
+	if printf '%s\n' "$log" | sed -n 2p | grep -qE '^connection 2: [1-9][0-9]* bytes$'; then pass "control: the fake server counts the bytes of a client that sends"; else fail "control: the fake server saw no bytes of the control client"; fi
 
 	say "10. reliance layer check with a sudo rule for $ASSISTANT_A"
 	[ ! -e "$ATTACK_RULE" ] || die "$ATTACK_RULE exists already; remove it first"
