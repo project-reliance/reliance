@@ -265,10 +265,14 @@ func (c *console) question(head string, q *proto.Question) turn {
 	c.say(fmt.Sprintf("Question: case %d", q.Case))
 	c.say("  input: " + showValue(q.Input))
 	for i, o := range q.Options {
-		c.say(fmt.Sprintf("  %d: %s (candidates %s)", i+1, showOutcomes(o.Outcomes), joinNumbers(o.Candidates)))
+		line := fmt.Sprintf("  %d: %s (candidates %s)", i+1, showOutcomes(o.Outcomes), joinNumbers(o.Candidates))
+		if len(o.Outcomes) > 1 {
+			line += " (more than one outcome, cannot be adopted in this stage)"
+		}
+		c.say(line)
 	}
 	for {
-		answer, ok := c.ask("Answer with option numbers such as 1 or 1,2, or later, or quit: ")
+		answer, ok := c.ask("Answer with one option number, or later, or quit: ")
 		if !ok {
 			return stop(statusInput)
 		}
@@ -285,7 +289,15 @@ func (c *console) question(head string, q *proto.Question) turn {
 			c.say("That answer does not read.")
 			continue
 		}
-		decide.Chosen = union(q.Options, picked)
+		// A case with more than one allowed outcome cannot be adopted in
+		// this stage, and a decision cannot be replaced, so such an answer
+		// is not sent.
+		chosen := q.Options[picked[0]-1].Outcomes
+		if len(picked) > 1 || len(chosen) > 1 {
+			c.say("This stage allows one outcome per case. Choose one option with one outcome, or later.")
+			continue
+		}
+		decide.Chosen = chosen
 		if len(decide.Chosen) == 0 {
 			c.say("Those options allow no outcome. Choose an option with an outcome, or later.")
 			continue
@@ -498,7 +510,8 @@ func stringField(v format.Value, key string) string {
 }
 
 // parseNumbers reads option numbers such as "1" or "1,2": each from 1 to
-// most, none twice. It gives them in ascending order.
+// most, none twice. It gives them in ascending order. It reads a list so
+// that an answer with several options is told why it is not sent.
 func parseNumbers(answer string, most int) ([]int, bool) {
 	var picked []int
 	for _, part := range strings.Split(answer, ",") {
@@ -514,22 +527,4 @@ func parseNumbers(answer string, most int) ([]int, bool) {
 	}
 	slices.Sort(picked)
 	return picked, true
-}
-
-// union gives the outcomes of the picked options, each once, in the order
-// of the options.
-func union(options []proto.Option, picked []int) []format.Outcome {
-	var out []format.Outcome
-	for _, n := range picked {
-		for _, o := range options[n-1].Outcomes {
-			seen := false
-			for _, earlier := range out {
-				seen = seen || format.Equal(earlier.Record(), o.Record())
-			}
-			if !seen {
-				out = append(out, o)
-			}
-		}
-	}
-	return out
 }

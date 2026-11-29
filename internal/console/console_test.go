@@ -464,9 +464,18 @@ func TestRefusalReviewsAgain(t *testing.T) {
 	}
 }
 
-// Several options give the union of their outcomes. An answer that does
+// The prompt and the sentence of an answer with more than one outcome.
+const (
+	questionPrompt = "Answer with one option number, or later, or quit: "
+	oneOutcome     = "This stage allows one outcome per case. Choose one option with one outcome, or later."
+)
+
+// An answer names one option with one outcome, because a case with more
+// than one allowed outcome cannot be adopted in this stage. An answer that
+// names two options, or one option with two outcomes, is asked again and
+// nothing is sent; one option with one outcome is sent. An answer that does
 // not read is asked again, and a relayed answer can be skipped.
-func TestUnionOfOptions(t *testing.T) {
+func TestOneOptionWithOneOutcome(t *testing.T) {
 	q := &proto.Question{Case: 9, Input: format.MustInt(9), Options: []proto.Option{
 		{Outcomes: []format.Outcome{outFalse}, Candidates: []int{1}},
 		{Outcomes: []format.Outcome{outTrue}, Candidates: []int{2}},
@@ -476,20 +485,38 @@ func TestUnionOfOptions(t *testing.T) {
 	relayed := []proto.Relayed{{Seq: 3, Account: 2002, Case: 9, Input: format.MustInt(9), Later: true}}
 	steps := []step{
 		{"review", nil, openReview(7, relayed, q, 1, 2, 3, 4)},
-		{"decide", checkDecide(head(7), 9, []format.Outcome{outFalse, outError}, false, nil), proto.HeadReply{Head: head(8)}},
+		{"decide", checkDecide(head(7), 9, []format.Outcome{outFalse}, false, nil), proto.HeadReply{Head: head(8)}},
 		{"review", nil, openReview(8, relayed, q, 1, 2, 3, 4)},
 		{"decide", checkDecide(head(8), 9, nil, true, intp(3)), proto.HeadReply{Head: head(9)}},
 		{"review", nil, openReview(9, nil, nil, 1)},
 	}
 	f, call := serve(t, steps)
-	out, status := run("skip\n7\n0\n1,x\n1,1\n\n3,1\nconfirm\nquit\n", call, (&signer{}).sign)
+	out, status := run("skip\n7\n0\n1,x\n1,1\n\n1,2\n3\n4\n1\nconfirm\nquit\n", call, (&signer{}).sign)
 	if status != 0 || f.requests() != len(steps) {
 		t.Fatalf("status %d, %d requests; output:\n%s", status, f.requests(), out)
 	}
-	for _, want := range []string{"  chosen: decide later", "  3: false, error (candidates 3)", "  4: nothing (candidates 4)", "That answer does not read."} {
+	for _, want := range []string{
+		"  chosen: decide later",
+		"  1: false (candidates 1)\n",
+		"  3: false, error (candidates 3) (more than one outcome, cannot be adopted in this stage)\n",
+		"  4: nothing (candidates 4)\n",
+		"That answer does not read.",
+		"Those options allow no outcome.",
+	} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("no %q in the output:\n%s", want, out)
+			t.Errorf("no %q in the output", want)
 		}
+	}
+	// The answers 1,2 and 3 are each refused once, before anything is
+	// sent, and the question is asked for each of the nine answers.
+	if n := strings.Count(out, oneOutcome+"\n"); n != 2 {
+		t.Errorf("the sentence of one outcome is said %d times, want 2", n)
+	}
+	if n := strings.Count(out, questionPrompt); n != 9 {
+		t.Errorf("the question is asked %d times, want 9", n)
+	}
+	if t.Failed() {
+		t.Logf("output:\n%s", out)
 	}
 }
 

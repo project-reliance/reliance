@@ -13,7 +13,7 @@
         "  1: false (candidates 1, 2)",
         "  2: true (candidates 3, 4)"
       ],
-      "prompt": "Answer with option numbers such as 1 or 1,2, or later, or quit: ",
+      "prompt": "Answer with one option number, or later, or quit: ",
       "input": "1"
     },
     {
@@ -25,7 +25,7 @@
         "  1: true (candidates 1)",
         "  2: false (candidates 2)"
       ],
-      "prompt": "Answer with option numbers such as 1 or 1,2, or later, or quit: ",
+      "prompt": "Answer with one option number, or later, or quit: ",
       "input": "2"
     },
     {
