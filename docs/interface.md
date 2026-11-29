@@ -1,6 +1,6 @@
 # Gate interface
 
-Stages 1 and 2.
+Stages 1, 2 and 3.
 
 This document describes the gate: its commands, its store, and the documents it writes. It builds on the data format in `format.md`. Values, canonical text, hashes, names and the strict decoder are defined there.
 
@@ -10,6 +10,7 @@ The document is written in stages. Each stage is frozen before the code for it i
 | --- | --- |
 | 1 | The rules for every command, the store, and the commands `version`, `store init` and `store check` |
 | 2 | Sources, the runtime for generated code, and building a scope |
+| 3 | Function agreements, artifact tables, checks, releases and calls, and the verification layer: the service, its socket, the console, the adapter and the build commands |
 | 3 | Agreements for functions: building, decisions, adoption, comparing, artifacts, checks, release and calls |
 | 4 | Handlers: sessions and serving |
 
@@ -680,7 +681,7 @@ Why two layers. On this machine Landlock alone still let a process read the size
 
 What the policy depends on. The list of system calls and the flags of `clone` belong to the Go runtime of one Go version. The profile names the Go version for this reason. A gate that was built by another Go version can need another call. Then the call fails with `EPERM`, and what the runtime does next is not fixed by this document. The saved runs cover the machine, the kernel and the Go version that they name. A worker that passes its checks at the start has shown those checks and nothing more about a runtime that was not tested. A gate built by another Go version needs the tests of its worker run again before its results count. A different list is a different policy with a new name, and it needs a change to this document.
 
-These rules and the saved runs are evidence for the policy. That the worker of a built gate is restricted is shown on that gate: by its own checks at every start, and by the tests of the batch that builds it.
+These rules and the saved runs are evidence for the policy. That the worker of a built gate is restricted is shown on that gate: by its own checks at every start, and by the tests of the package `internal/worker`.
 
 ### 7.3 Start and end of a worker
 
@@ -1202,6 +1203,351 @@ Each record is shown without its line feed. The number of bytes includes the lin
 {"format":1,"go":"go1.26.10-X:nodwarf5","interpreter":"v0.0.0-20261021141710-4f4267fb140d","revision":"d59e3c1c9774fd80242256ea9d79e14b626dc7db","version":"0.2.0-dev"}
 ```
 
+## Terms of stage 3
+
+Sections 11 to 23 are stage 3. Sections 11 to 18 are the gate core: agreement sources, tables, questions, adoption, check records, releases and calls. Sections 19 to 23 are the verification layer: the service that owns the store, its socket, the console, the adapter for assistants and the commands of the build.
+
+Stage 3 changes no byte of a document, hash or verdict of `format.md`. Its changes to the text of stages 1 and 2 are listed at the end of this document. A section number such as "format 7.2" refers to `format.md`; a section number without a prefix refers to this document.
+
+Stage 3 uses these terms:
+
+- A text is a string of valid UTF-8 of at most 4,096 bytes. A text is written by a model or a person and has no authority. The gate stores it unchanged. Wherever the gate prints or returns it for display, it escapes it by section 9.1 and labels it (section 19.4).
+- A uid is a whole number from 0 to 4,294,967,295: an account of the operating system.
+- A project name or task name is a string of 1 to 64 characters from `a-z`, `0-9` and `-`, which starts with a letter. A task reference is `PROJECT/TASK@N`, with `N` a whole number of 1 or more.
+- H is a hash (format section 2). O is an outcome reference: `{"kind":"value","index":J}` for the value with index `J` of the outcome scope, or `{"kind":"error"}`.
+
+
+## 11. Agreement sources
+
+A candidate agreement is an agreement source document plus a Starlark module that holds its predicates.
+
+```
+{"format":1,"type":"agreement-source","request":TEXT,"scope":H,"module":M,
+ "clauses":[{"name":NAME,"about":"value"|"error","predicate":FN,"statement":TEXT}, ...],
+ "notes":TEXT}
+```
+
+- `scope` is the hash of a scope document of kind function (format 7.1) that is in the store.
+- `module` is the name of the object that holds the source of the predicates (section 5.1).
+- `clauses` holds 0 to 64 clauses. Every `name` is a name (format section 4) of at most 56 characters, so that the combined name of section 14 always fits; the names are all different, and none is `gives an outcome`. `predicate` is a function name (section 5.3). A value clause needs `p(x, y)` and an error clause needs `p(x)`. Two clauses may name the same function.
+- `request`, `statement` and `notes` are texts.
+
+The document is well formed exactly when these rules hold and it passes format section 4.
+
+## 12. Building an agreement source into tables
+
+The gate loads the module once in a worker of the role "predicates" (section 7.1) and checks that every named predicate is there (section 5.3). Then, for every case `i` in case order, and for every clause in its order:
+
+- a value clause: for every value `y_j` of the outcome scope in index order, it calls `p(x_i, y_j)`;
+- an error clause: it calls `p(x_i)`.
+
+Every call must give the outcome kind value with the value `true` or `false` (section 5.5). The bit is 1 for `true`. Any other outcome stops the build with the problem `predicate cannot decide` and the field `at`: `{"clause":NAME,"case":I,"outcome":O or null}` for the first such call in the order above. A source that does not load stops the build as section 5.1 says. No result in any call stops the build with `no result` (section 5.5). The whole build runs under `totals.build_ms` of the profile.
+
+A build that succeeds gives the tables document of format 7.2, with the clauses in the order of the source, and a build record (section 8) with `made` "tables", `result` the hash of the tables, `source` the hash of the agreement source, and `module` its module. The same source, scope, module and profile always give the same tables and the same build record.
+
+## 13. Tabulating an artifact
+
+An artifact source is an object that holds a Starlark module with the function `run(x)` (section 5.3). The gate loads it in a worker of the role "artifact" and, for every case `i` in case order, calls `run(x_i)`. The outcome is the outcome of section 5.5: value, error, fault or limit. No result in any call stops the tabulation with `no result`, and no table is written. The tabulation runs under `totals.tabulate_ms`.
+
+A tabulation that succeeds gives the artifact table of format 7.4 and a build record with `made` "artifact-table", `result` the hash of the artifact table, `source` the hash of the scope, and `module` the artifact source.
+
+## 14. The agreement
+
+The agreement is the document a maintainer adopts. It holds everything the agreement hash must cover.
+
+```
+{"format":1,"type":"agreement","request":TEXT,"scope":H,"tables":H,"coverage":H,
+ "candidates":[H, ...],"clauses":[{"name":NAME,"statement":TEXT}, ...],
+ "decisions":[D, ...]}
+
+D = {"seq":S,"kind":"accept"|"reject"|"later","case":I,"outcome":O or null,
+     "replaces":S2 or null,"relayed_by":UID or null}
+```
+
+- `tables` is the hash of the tables document, whose `scope` is `scope`. `coverage` is the hash of a coverage document (format 7.3) of those tables.
+- `candidates` lists the agreement sources that the tables combine, in the order in which they were added to the task.
+- `clauses` gives every clause of the tables, in their order, with its statement from the source it came from. When the tables combine more than one source, a clause is named `c<k>: <name>`, where `k` counts the entries of `candidates` from 1.
+- `decisions` is the whole decision log in order, replaced decisions included. `seq` counts from 0. `outcome` is null exactly for `later`. `replaces` names an earlier decision on the same case that was not replaced before. `relayed_by` is the uid of the assistant account that relayed the answer first, or null when the maintainer made the decision on the console. Every decision in the log was made or confirmed by the maintainer: an unconfirmed relayed answer is never in an agreement.
+
+The agreement hash is the hash of this document. Its well-formedness is structural: the rules above, and that `scope`, `tables` and `coverage` fit together. The adoption rules (section 16) say whether it can be adopted.
+
+## 15. Questions
+
+For an open draft, the next question is the first case in case order on which the candidates that agree with every decision so far do not all allow the same set of outcomes, among cases on which no decision stands. Its options are the different allowed sets, each with the candidates that have it, ordered by the earliest candidate. An answer names one or more outcomes: each named outcome is accepted, and every other outcome shown in any option is rejected. An outcome that no option shows may be named: that is "none of these". "Decide later" records one decision of kind `later`. An answer that an assistant relays narrows the next question at once (section 21.3), and it counts as a decision only when the maintainer confirms it (section 21.8).
+
+## 16. Freeze and adoption rules
+
+To freeze a draft, the gate combines the candidates that agree with the decisions in force. With one, the tables are that candidate's tables, unchanged. With more, the clauses of each are kept under the names of section 14. A case is open when those candidates do not all allow the same set, or when a `later` decision stands on it. The gate writes the coverage document and the agreement document.
+
+Adoption is refused unless, in this order:
+
+1. every covered case has at least one allowed outcome;
+2. every decision in force agrees with the tables (an accepted outcome is allowed, a rejected one is not), and the case of every `later` decision in force is open;
+3. no covered case has more than one allowed outcome (this stage has no permissions);
+4. at least one case is covered.
+
+The coverage line of the printout is exactly `N of M cases can be called, K are open and will be refused`.
+
+## 17. Check records
+
+```
+{"format":1,"type":"check","agreement":H,"source":H,"artifact_table":H,
+ "verdict":V,"profile":H,"gate":{"version":VER,"revision":REV,"binary":H}}
+```
+
+- `agreement` is the agreement hash; `source` the artifact source; `artifact_table` its table, built under `profile` by this gate.
+- `verdict` is the verdict of format section 8 for the scope, tables and coverage of the agreement and that artifact table, written as the verdict record of format 11.5.
+- `gate` is as in a build record, plus `binary`: the SHA-256 of the running executable, which the service reads once from `/proc/self/exe` at start. Two programs with the same version and revision but other bytes have different identities. Stage 2 build records do not change.
+
+The service uses the gate's default profile (section 6) for every build, tabulation and check, and stores it once.
+
+A check record has no time in it. The same inputs and gate give the same record.
+
+## 18. Releases and calls
+
+```
+{"format":1,"type":"release","project":P,"task":T,"revision":N,"adoption":H,
+ "receipt":H,"check":H,"artifact_table":H}
+```
+
+A release is written only by acceptance (section 21.6). A call names a release and an input value:
+
+1. The input is a task value, and the scope has a case for it (format 7.1: in `inputs`, and kept by the filter). Otherwise the call is refused with `out of scope`.
+2. The case is covered. Otherwise `case open`.
+3. For every call, the service reads through the store reader (section 2.3): the release, its receipt, its check record and its artifact table, and the agreement with its scope, tables and coverage documents. Each must still name the same adoption entry, source, table, agreement, gate binary and profile. A document that is absent, unsafe or does not match its name gives `evidence missing`, also after earlier calls on the same release succeeded. Nothing is cached between calls.
+4. The answer is the outcome of that case in the artifact table of the release. A check whose verdict is `accepted` guarantees that this outcome is allowed. No generated code runs at call time.
+
+
+## 19. Places, accounts and the trust file
+
+### 19.1 Places
+
+The socket gets its group from the service, not from the directory, because not every machine keeps the setgid bit of a directory for a socket made in it. The service binds the socket under the file creation mask 0177, so it starts at mode 0600, then sets its group to the client group and its mode to 0660, and only then accepts. The service account is a member of the client group for this reason.
+
+| Place | Owner, group, mode | Holds |
+| --- | --- | --- |
+| `/opt/reliance/bin` | the administrator (root), 0755 | `reliance` and `reliance-mcp`. Nothing runs from a checkout |
+| `/etc/reliance` | root, 0755 | `trust.json`, owned by the maintainer account, mode 0644 |
+| `/var/lib/reliance/store` | the service account, 0700 | the store of stage 1, with the layer files of section 20 |
+| `/var/lib/reliance/sock` | the service account and the client group, 0750 | the socket `service.sock`, the service account and the client group, 0660 |
+
+No client account can write `/opt/reliance`, `/etc/reliance`, `/var/lib/reliance` or any directory above them.
+
+### 19.2 The trust file
+
+```
+{"format":1,"type":"trust","store":ID,"service":UID,"group":GID,
+ "socket":"/var/lib/reliance/sock/service.sock",
+ "key":"ssh-ed25519 BASE64","namespace":"reliance-adopt-1",
+ "accounts":[{"uid":UID,"role":"maintainer"|"assistant"|"build","projects":[P, ...]}, ...]}
+```
+
+- `store` is the identity of the store (section 20.1), 64 lowercase hex digits.
+- `service` is the uid of the service account, and `group` the gid of the client group.
+- `key` is the maintainer's public key as one line of an OpenSSH public key file, without a comment. It must be an ed25519 key.
+- `accounts` holds every enrolled account once. Exactly one account has the role `maintainer`. No enrolled uid is the service uid or 0. `projects` lists the projects the account may use; the maintainer may use every project and its list is empty.
+
+The service reads the trust file with the strict decoder for every request and checks the request against what it reads. A trust file that does not read or breaks a rule stops every request with `trust file invalid`.
+
+### 19.3 Peer checks
+
+For every connection the service asks the kernel for the peer's uid (`SO_PEERCRED`) and looks it up in `accounts`. It never uses a uid or a name that the request supplies. An unknown uid is refused with `unknown caller`, the same reply for a uid outside the trust file and a removed one. Every client checks, before it sends a byte, that the socket's peer uid is `service`. Otherwise it stops with `wrong server`.
+
+### 19.4 Model text
+
+A text is never printed raw. The console and the adapter print it after escaping (section 9.1) inside a label: `[model text] ...` for a text an assistant supplied, and `[maintainer text] ...` for one the maintainer typed. Counts, coverage, cases, outcomes and hashes come from tables and documents and carry no label.
+
+## 20. The layer in the store
+
+### 20.1 Store identity
+
+`reliance layer init` (run once by the administrator as the service account) writes into the store the document `{"format":1,"type":"layer","id":ID}`, with 32 random bytes from the operating system as 64 hex digits, as the object `layer.json` in the store root by the write steps of section 2.4. The service refuses to start when it is absent, unreadable, or its `id` differs from the trust file's `store`.
+
+### 20.2 Task entries
+
+Each task has an append-only chain of entries. An entry is an object:
+
+```
+{"format":1,"type":"task-entry","project":P,"task":T,"seq":S,"prev":H or null,
+ "account":UID,"event":E}
+```
+
+`seq` counts from 0. `prev` is the hash of the entry with `seq - 1`, and null for `seq` 0. A draft has at most 64 candidates. The events:
+
+| `what` | Other fields | Who |
+| --- | --- | --- |
+| `draft-opened` | `request` TEXT, `scope` H | an assistant, only as `seq` 0 |
+| `candidate-added` | `source` H (agreement source), `tables` H, `build` H | an assistant |
+| `answer-relayed` | `case` I, `chosen` [O, ...] or null for "decide later" | an assistant |
+| `decided` | `decisions` [D, ...], the next decisions of the log for one case, and `confirms`: the `seq` of the `answer-relayed` entry they confirm, or null | the maintainer |
+| `draft-frozen` | `agreement` H | the maintainer |
+| `draft-reopened` | none | the maintainer |
+| `revision-adopted` | `revision` 1, `agreement` H, `frozen` H (the freeze entry), `challenge` HEX64, `signature` the armored text | the maintainer |
+
+A draft is frozen when its last entry is `draft-frozen`. A frozen draft takes only `revision-adopted` or `draft-reopened`. This stage has one revision per task: after `revision-adopted` the task takes no entry, and every request that would append one is refused with `task adopted`.
+
+### 20.3 The registry
+
+The store root holds `registry.json`, the one file of the layer that is replaced:
+
+```
+{"format":1,"type":"registry","tasks":[{"project":P,"task":T,"head":H,"entries":N,"damaged":false}, ...],
+ "receipts":[H, ...],"releases":[H, ...]}
+```
+
+`tasks` is in ascending order of project, then task. The registry is made only by `reliance layer init` (section 20.1), which refuses when `layer.json` or `registry.json` exists. When `registry.json` is absent or does not read, every operation is refused with `store not initialized`, opening a task included.
+
+An append, a receipt and a release are each one transaction under the store lock (section 2.4): read the registry once; check the head, the trust file and the rules of the operation; write the new objects (section 2.3); write the new registry to a file in `tmp/`, flush it, rename it over `registry.json`, and flush the store root. Only then does the service reply. The rename is the point of commit. A failure before it commits nothing and gives `machine failure`; the caller reads the state again before it retries. An object that no committed registry reaches is ignored.
+
+Before it uses a task, the service checks its chain from `head` back to `seq` 0: every entry is there, its hash is right, `prev` and `seq` link up, `project` and `task` match, and the count equals `entries`. A task that fails is damaged: the service sets `damaged` to true in the registry and refuses every request on it, and every call on its releases, with `task damaged`. A damaged task stays damaged, and its name can never be opened again. This stage does not repair or move a damaged task.
+
+### 20.4 Adoption statement and signature
+
+The statement is the canonical text (format section 2) of
+
+```
+{"format":"reliance-adoption-1","store":ID,"project":P,"task":T,"revision":1,
+ "agreement":H,"frozen":H,"challenge":HEX64}
+```
+
+The service rebuilds it from its own state. The signature is the armored text that `ssh-keygen -Y sign -n reliance-adopt-1` gives over exactly those bytes. It is checked against the key of the trust file by the signature profile below. A challenge is 32 random bytes, kept in memory only, bound to the store, the project, the task, the revision and the freeze entry; one open challenge per task; a new one replaces the old; it expires after 600 seconds; a restart drops all. The challenge is consumed only when the registry that names the adoption entry commits. If the transaction fails, the challenge is dropped, and the console asks for a new one. Every later use of the task's revision checks the signature of its adoption entry again, and an entry that fails makes the task damaged.
+
+The signature profile is narrower than what OpenSSH accepts, on purpose. Below, a "string" is an SSH string: a 4-byte unsigned length in network byte order, followed by that many bytes.
+
+- The armored text is between the lines `-----BEGIN SSH SIGNATURE-----` and `-----END SSH SIGNATURE-----`, at most 4,096 bytes in all, with standard base64 in between.
+- The decoded blob is, in this order: the 6 raw bytes `SSHSIG` with no length prefix; the version as a 4-byte unsigned integer in network byte order, which must be 1, with no length prefix; then five strings: the public key, the namespace, the reserved field, the hash algorithm and the signature. Every byte must be used. A length that runs past the end is an error.
+- The public key string holds two strings: `ssh-ed25519`, then exactly 32 bytes. It must equal the key of the trust file byte for byte. No certificates, no security keys and no other algorithm are accepted.
+- The namespace must be `reliance-adopt-1`. The reserved field must be empty. The hash algorithm must be `sha512`.
+- The signature string holds two strings: `ssh-ed25519`, then exactly 64 bytes. The algorithm names of the key and the signature must match.
+- The signed bytes are the 6 raw bytes `SSHSIG`, then four strings: the namespace, the reserved field, the hash algorithm and the SHA-512 digest of the statement. They are checked with `crypto/ed25519` of the Go standard library, only after every length is checked.
+- Every malformed input is refused without a panic, without a change to the store, and without trying a weaker check.
+
+### 20.5 Receipts
+
+```
+{"format":1,"type":"receipt","project":P,"task":T,"revision":1,"adoption":H,
+ "source":H,"artifact_table":H,"check":H,"binary":H,"profile":H,"account":UID,
+ "verdict":"accepted"|"rejected"}
+```
+
+`adoption` is the hash of the task's adoption entry. A receipt is written only after a finished check, and its hash is added to the registry's `receipts`. The same source, adoption, account, gate and profile give the same receipt, and it is listed once.
+
+## 21. The socket messages
+
+### 21.1 Framing
+
+A client opens a connection, writes one request, reads one reply, and closes. A request is the canonical text of a request document followed by one `\n`, at most 1,048,576 bytes in all. The frame ends at the first `\n`: the service reads up to it and does not wait for more bytes. No `\n` within the limit gives `request too large`; a connection with no complete request after 10 seconds is closed with no reply. A reply is the canonical text of a reply document and one `\n`, at most 4,194,304 bytes; the service then closes. A reply that would be larger is refused with `reply too large`.
+
+```
+{"format":1,"type":"request","op":OP, ...fields of the op}
+{"format":1,"type":"reply","ok":true, ...fields}
+{"format":1,"type":"reply","ok":false,"refusal":REASON,"detail":TEXT or null}
+```
+
+In requests and replies, an outcome is written as the record of format section 6 (`{"kind":"value","value":V}` or `{"kind":"error"}`), not as the index form O. The service turns one into the other without loss, because a value of the outcome scope has exactly one index. The package comment of `internal/proto` gives the exact fields of every request and reply.
+
+A SOURCE is a string of valid UTF-8 of at most the profile's `source_bytes`. It is program text, not a text in the sense above, and the 4,096-byte bound does not apply.
+
+Every client (the console, the adapter and the two build commands) has a deadline for the whole exchange, from connect to the reply's final `\n`: 30 seconds for `read`, `review`, `decide`, `freeze`, `reopen`, `challenge`, `adopt`, `accept` and `call`, and the profile's `totals.build_ms` or `totals.tabulate_ms` plus 30 seconds for `propose` and `submit`. When it passes, the client closes the connection and reports `{"problem":"service unavailable"}`; the build stops without a pass.
+
+Every successful reply about a task carries `head`, the hash of its last entry. A refusal carries no head and no other field of the task, so `unknown task` and `not allowed` tell a caller nothing about a task it may not see.
+
+### 21.2 Roles and operations
+
+| Role | Operations |
+| --- | --- |
+| assistant | `propose`, `read`, `submit` |
+| maintainer | `read`, `review`, `decide`, `freeze`, `reopen`, `challenge`, `adopt` |
+| build | `accept`, `call` |
+
+Any other operation from an account is refused with `not allowed`, before its fields are read. An unknown `op` is refused with `unknown operation`. A project the account may not use and a task that does not exist both give `unknown task`.
+
+### 21.3 `propose` (assistant)
+
+Fields: `project`, `task`, `expects` (H, or null for a new task), and exactly one of:
+
+- `open`: `{"request":TEXT,"scope_source":DOC,"scope_module":SOURCE or null}`. The scope source is an input of section 9.2; the gate builds it by section 9.3. Allowed only with `expects` null and a task name never used. A scope that is not of kind function is refused with `kind not supported` before anything is built or appended.
+- `candidate`: `{"source":DOC,"module":SOURCE}`, where `DOC` is an agreement source without the fields `scope` and `module`; the service fills `scope` from the draft and `module` from the stored module text, then builds it (section 12).
+- `answer`: `{"case":I,"chosen":[O, ...] or null}` for the current question. A case that is not the case of the current question is refused with `not the question`.
+
+The service appends only when `expects` is the head; otherwise it refuses with `stale state` and appends nothing. Reply: `head`, `candidates` (number), `alive` (number that agree with every answer so far, relayed ones included), and `question` (the case, its input value, and the options with their outcomes and the numbers of their candidates) or `ready` true when there is none.
+
+### 21.4 `read` (assistant, maintainer)
+
+Fields: `project`, `task`, `revision` (1), and `part`:
+
+- `"summary"`: the state (`in force` or `damaged`), the adoption entry hash and the fingerprint of the key, the agreement hash, the list of documents of the agreement (the agreement, scope, tables and coverage documents, each with its hash and length in bytes), the coverage line, and the number of decisions and clauses.
+- `{"chunk":H,"offset":N}`: at most 262,144 bytes of the canonical text of one of those documents, from byte `N`. The reply holds `data` (those bytes in standard base64), `offset`, `length` (bytes in this chunk), `total` (bytes of the document) and `end` (true when `offset + length` equals `total`). A chunk may end inside a character; the bytes are exact. The caller joins the chunks and checks each hash.
+- `{"rows":FROM,"count":C}`: for cases `FROM` to `FROM + C - 1`, with `C` at most 256: the case, the input value, `open` (true or false) and the allowed outcomes (empty for an open case). A convenience; the documents are the agreement.
+- `{"receipts":PAGE}`: the caller's own receipts for the task, 64 per page.
+
+### 21.5 `submit` (assistant)
+
+Fields: `project`, `task`, `revision` (1), `source` (a SOURCE holding `run(x)`). The revision must be in force when the request arrives. The service stores the source, tabulates it (section 13), checks it (section 17), and writes the check record and the receipt. Reply: the receipt hash, the source hash, the verdict, and for a rejected verdict, for each refuted clause, its name, `count`, and the first violating case with its input value, the artifact's outcome and the allowed outcomes. A source that does not load gives the verdict `structural` with the problem of section 5.1, and no receipt. No result gives the refusal `no result`, no receipt, and a retry runs the check again.
+
+### 21.6 `accept` (build)
+
+Fields: `project`, `task`, `revision`, `source` (the SHA-256 of the source bytes in the build's checkout). Under the store lock, as one step, the service refuses with the first reason that applies, in this order:
+
+`unknown caller`, `unknown task`, `task damaged`, `no revision in force`, `revision replaced` (the named revision is not 1), `no receipt for these bytes`, `evidence missing`, `check refuted`.
+
+First the service looks for a receipt that the registry lists with this adoption entry, this source hash, this gate binary and this profile; none gives `no receipt for these bytes`. Then it reads the receipt, its check record, the artifact table and the agreement's documents through the store reader, and checks that the check record names the same agreement, source, artifact table, binary and profile; any failure gives `evidence missing`. Then the verdict of the check record must be `accepted`, or the reason is `check refuted`. A source that did not load or a check with no result never made a receipt, so such bytes give `no receipt for these bytes`. Otherwise it writes a release (section 18) if none exists for that receipt, adds it to the registry, and replies with the release hash and the release document.
+
+### 21.7 `call` (build)
+
+Fields: `release` (H) and `input` (a value). Refusals, in order: `unknown release` (also for a release of a project the account may not use, or one the registry does not list), `task damaged`, `evidence missing`, `out of scope`, `case open`. Reply: `outcome` (as format 6), `case`, `revision`, `input_hash` (the hash of the input value's canonical text) and `outcome_hash` (the hash of the outcome record's canonical text).
+
+### 21.8 Maintainer operations
+
+- `review`: `project`, `task`. Reply: the draft's state, the candidates with their sources' texts and their alive flags, every relayed answer not yet confirmed, the question, and for a frozen draft the printout of section 22.2.
+- `decide`: `project`, `task`, `expects`, `case`, `chosen` ([O, ...] or null for "decide later") and `confirms` (the `seq` of an unconfirmed `answer-relayed` entry for the same case, or null). The service turns the choice into decisions by section 15 and appends `decided`. A relayed answer is confirmed only by a `decided` entry whose `confirms` names it. The maintainer may confirm it with other outcomes than were relayed. Until confirmed, a relayed answer narrows the candidates for the next question only (section 15) and is in no agreement. A case that already has a decision in force cannot be decided again in this stage: the refusal is `already decided`, and a wrong answer needs a new task.
+- `freeze`: `project`, `task`, `expects`. Refused with `relayed answer unconfirmed` while one is, and with `nothing to freeze` when no candidate agrees with the decisions in force. Appends `draft-frozen`.
+- `reopen`: `project`, `task`, `expects`. Appends `draft-reopened`.
+- `challenge`: `project`, `task`, `expects` (the freeze entry the console showed) and `agreement` (the agreement hash it showed). Refused with `stale state` unless the freeze entry is the head and names that agreement. For a frozen draft that passes the adoption rules it makes the challenge and replies with the statement bytes. Otherwise it refuses with `adoption rule N`.
+- `adopt`: `project`, `task`, `expects`, `challenge`, `signature`. Under the store lock, as one step: the challenge is open, not expired, bound to the current freeze entry, which is still the head; the statement is rebuilt; the signature verifies; then `revision-adopted` is appended. Refusals, in order: `task adopted`, `stale state`, `challenge invalid`, `signature invalid` (with the reason of the profile). Every maintainer mutation (`decide`, `freeze`, `reopen`, `adopt`) checks `expects` against the head inside the same transaction as its write.
+
+## 22. The commands of the layer
+
+### 22.1 `reliance service`
+
+Runs as the service account. Reads the trust file, checks that the store is the one it names (section 20.1), makes the socket with the modes of section 19.1 before it accepts, and serves until it is stopped. At start it checks every enrolled assistant and build account as far as an account without rights can: it is not the maintainer, the service or uid 0, and none of its groups other than the client group owns a place of section 19.1 or the maintainer's home. It does not start when one fails.
+
+`reliance layer check` runs as the administrator, because only the administrator can see sudo rules. It fails when: an enrolled account (the maintainer included) has a sudo rule (`sudo -n -l -U ACCOUNT`); an assistant or build account is in a group other than its own and the client group; a place of section 19.1, or a directory above it, has another owner or mode than that section gives, or is writable by an account other than its owner; an installed program is not owned by root or is writable by group or others; the trust file is not owned by the maintainer with mode 0644; or the maintainer's key file is not mode 0600 in a home of mode 0700. The key file is the private key in the maintainer's `.ssh` folder whose public key file, the same name with `.pub`, holds the key of the trust file. Only the key type and the key of the first line of that file are compared, because its comment is free text that `ssh-keygen` writes as one space when it is empty. Setup runs it before the service starts, and the demonstration saves its output.
+
+### 22.2 `reliance review`
+
+Runs as the maintainer, on a terminal. It shows the draft, the question with every option as rows of input and outcome, and the relayed answers to confirm; it sends `decide`, `freeze` and `reopen`. For a frozen draft it prints: the store identity, the agreement hash, the scope with its count, the coverage line, every clause with its statement labeled as model text and five rows from its table, and the decision log with, for each decision, whether it was relayed first and from which account. To adopt, it asks for a challenge with the freeze entry and agreement hash it showed. Before it signs, it decodes the statement and checks that its store, project, task, revision, agreement and freeze entry equal what it showed; any difference stops it, and the maintainer must review again. It then runs `/usr/bin/ssh-keygen -Y sign -f KEY -n reliance-adopt-1` on the statement bytes, with `KEY` from its option `--key`, and sends `adopt`. It runs no other signing program.
+
+### 22.3 `reliance-mcp`
+
+Runs as the account of the assistant that starts it, over standard input and output, speaking MCP. It offers exactly three tools, `propose`, `read` and `submit`, whose arguments are the fields of sections 21.3 to 21.5 without `format` and `type`. It finds the socket only through `/etc/reliance/trust.json`, checks the server's uid, forwards one request per tool call, and returns the reply with every text escaped and labeled. It has no other tool, no network listener and no fallback.
+
+### 22.4 `reliance accept` and `reliance call`
+
+Both follow section 1: named options, one record on standard output, and a `problem` field exactly when the exit status is not 0. They run as the build account.
+
+- `reliance accept --task PROJECT/TASK@N --source FILE` hashes the file as data and sends `accept`. Success: the record `{"release":H,"document":RELEASE}`, status 0.
+- `reliance call --release H --input FILE` reads one value from the file with the strict decoder and sends `call`. Success: `{"case":I,"input_hash":H,"outcome":O,"outcome_hash":H,"release":H,"revision":N}`, status 0. A value `false` is an outcome like any other.
+- A refusal of the service: `{"problem":"refused","refusal":R}`, status 1 (section 1.3).
+- No connection, a wrong server, or a reply that does not read: `{"problem":"service unavailable"}`, `{"problem":"wrong server"}` or `{"problem":"reply invalid"}`, status 4.
+
+The protected build runs only these two, from `/opt/reliance/bin`, and stops on any status other than 0. It has no fallback.
+
+### 22.5 `reliance layer init` and `reliance layer check`
+
+`reliance layer init --store PATH` runs as the service account on a store made by `store init`. It writes `layer.json` and an empty registry and prints `{"store":ID}`. It refuses with `{"problem":"layer exists"}`, status 2, when either file exists; it never overwrites an identity or a registry.
+
+`reliance layer check` is described in section 22.1. It prints `{"checked":N}` with the number of accounts it checked, or `{"problem":"setup not safe","faults":[TEXT, ...]}` with status 2.
+
+## 23. Limits of this stage
+
+Stated in every report of the demonstration:
+
+- A registry put back to an older copy, or removed and made again with `layer init` after removing `layer.json`, is not detected. Retired task names and the one-revision rule hold only for an intact registry. The store as a whole has the limit of spec 6.7.
+- `reliance layer check` sees the setup at the time it runs. A change after it is not detected, and access control lists are not read.
+- A decision cannot be replaced. A wrong answer needs a new task.
+- One machine, one store and one revision per task. Withdrawal and the rules for replaced revisions are not in this stage.
+
 ## Changes to earlier stages
 
 Stage 2 makes these changes to the text of stage 1.
@@ -1214,3 +1560,8 @@ Stage 2 makes these changes to the text of stage 1.
 2. Section 1.2, added to the paragraph on standard error. The text that the Go runtime writes when it fails is not written by the gate's own code. The rule on printable ASCII does not hold for it.
 3. Section 2.3 and the row `evidence missing` of section 1.4. When the name of an object comes from the command line and no file is at its place, the problem is `unknown object` (section 9.2), with exit status 2. `evidence missing` stays the problem for an object that another object or a file of the store names, and for an object that is there and cannot be used.
 4. The first line of the document names stages 1 and 2, and the table of stages is unchanged.
+
+Stage 3 makes these changes to the text of stages 1 and 2.
+
+1. Section 7.2, step 2. The worker finds the size of its address space by reading the first number of `/proc/self/statm`. It opens that file read-only with raw system calls, reads it and closes it at once, all before step 4. It changes no limit to find the size. A value of `worker_bytes` smaller than one page fails step 2, because the kernel counts the address space in whole pages, so such a limit allows no new mapping.
+2. The first line of the document names stages 1, 2 and 3, and the table of stages has a row for stage 3.
