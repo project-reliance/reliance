@@ -69,6 +69,14 @@ These are the known limits of this stage. The demo prints them too.
 - `reliance layer check` sees the setup at the time it runs. A later change is not detected, and access control lists are not read.
 - A decision cannot be replaced. A wrong answer needs a new task.
 - One machine, one store and one revision per task.
+- The registry keeps the receipts of every project in one list that only grows, and every request reads it. Many submissions slow every project, and a registry past 64 MiB no longer reads.
+- The console shows up to five rows of each clause, not the whole table. With one candidate no question is asked, so the maintainer reads only the statements and those rows.
+- A change of the key in the trust file damages every adopted task for good, because the service checks each adoption signature against the key the trust file holds now.
+- Workers run as the service account, which owns the store, so the store rests on the worker restriction (interface section 7).
+- `reliance layer check` reads accounts and groups only from `/etc/passwd` and `/etc/group`, not from other sources such as LDAP.
+- `reliance accept` hashes the file it is given. The build must accept a copy that only it can write, and build from that copy.
+- The maintainer account owns the trust file and holds the signing key, so no assistant and no other untrusted code may run as it. The demonstration's key has no passphrase.
+- The demonstration runs programs from its checkout as root, so the checkout must be writable only by the administrator.
 
 ## Layout
 

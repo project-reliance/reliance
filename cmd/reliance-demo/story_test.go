@@ -158,8 +158,8 @@ func TestStoryInProcess(t *testing.T) {
 	equalAt(t, s, "calls.1.record.outcome", `{"kind":"value","value":false}`)
 	equalAt(t, s, "calls.2.status", `1`)
 	equalAt(t, s, "calls.2.record", `{"problem":"refused","refusal":"out of scope"}`)
-	if n := len(must(get(t, s, "limits").AsList())); n != 4 {
-		t.Errorf("the summary states %d limits, want the 4 of the stage", n)
+	if n := len(must(get(t, s, "limits").AsList())); n != 12 {
+		t.Errorf("the summary states %d limits, want the 12 of the stage", n)
 	}
 
 	// Every step of an assistant is labeled as hand-written, and nothing
