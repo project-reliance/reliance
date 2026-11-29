@@ -42,7 +42,10 @@ var requestTimeout = RequestTimeout
 var replyTimeout = 30 * time.Second
 
 // umaskMu keeps two calls of Listen from changing the file creation mask of
-// the process at the same time.
+// the process at the same time. The mask belongs to the whole process, so a
+// file or directory that another goroutine makes during the bind gets the
+// mask 0177 too. The service calls Listen once, before it serves; a caller
+// that makes files at the same time must set their modes itself.
 var umaskMu sync.Mutex
 
 // Listen makes the socket at path: under the file creation mask 0177, so it

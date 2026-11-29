@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "type": "demo-build",
+  "account": "rltest-ci",
+  "task": "ops/deploy-window@1",
+  "steps": [
+    {
+      "note": "The protected build accepts the bytes of b-fixed.star for revision 1.",
+      "command": "accept",
+      "source": "b-fixed.star",
+      "status": 0,
+      "expect": {"document.type": "release", "document.project": "ops", "document.task": "deploy-window", "document.revision": 1}
+    },
+    {
+      "note": "The build calls the release for an engineer on Monday at 09:00 without a freeze.",
+      "command": "call",
+      "input": {"day": "Mon", "freeze": false, "role": "engineer", "time": "09:00"},
+      "status": 0,
+      "expect": {"case": 66, "outcome": {"kind": "value", "value": true}, "release": {"$from": "release"}, "revision": 1}
+    },
+    {
+      "note": "The build calls the release for a contractor at the same time.",
+      "command": "call",
+      "input": {"day": "Mon", "freeze": false, "role": "contractor", "time": "09:00"},
+      "status": 0,
+      "expect": {"case": 114, "outcome": {"kind": "value", "value": false}, "release": {"$from": "release"}, "revision": 1}
+    },
+    {
+      "note": "The build calls the release for an engineer at 09:15, a time that is not in the scope.",
+      "command": "call",
+      "input": {"day": "Mon", "freeze": false, "role": "engineer", "time": "09:15"},
+      "status": 1,
+      "expect": {"problem": "refused", "refusal": "out of scope"}
+    }
+  ]
+}

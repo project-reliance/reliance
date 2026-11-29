@@ -23,3 +23,4 @@ gate:
 build:
 	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-X main.revision=$$(sh scripts/revision.sh)" -o bin/reliance ./cmd/reliance
 	CGO_ENABLED=0 go build -buildvcs=false -trimpath -o bin/reliance-mcp ./cmd/reliance-mcp
+	CGO_ENABLED=0 go build -buildvcs=false -trimpath -o bin/reliance-demo ./cmd/reliance-demo

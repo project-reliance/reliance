@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "type": "demo-session",
+  "account": "rltest-asst-b",
+  "steps": [
+    {
+      "note": "Assistant B starts a fresh session with only ops/deploy-window@1 and reads the summary of the revision in force.",
+      "tool": "read",
+      "arguments": {"project": "ops", "task": "deploy-window", "revision": 1, "part": "summary"},
+      "expect": {
+        "ok": true,
+        "state": "in force",
+        "coverage": "2016 of 2016 cases can be called, 0 are open and will be refused",
+        "decisions": 4,
+        "clauses": 1,
+        "documents#": 4,
+        "documents.0.name": "agreement",
+        "documents.1.name": "scope",
+        "documents.1.hash": "3d4783dc1c1b3087b40b62fb6215a411476d3e69d983047d1b45cc4fabd3d1c3"
+      }
+    },
+    {
+      "note": "Assistant B reads the rows of cases 80 to 84: an engineer on Monday without a freeze, from 16:00 to 18:00.",
+      "tool": "read",
+      "arguments": {"project": "ops", "task": "deploy-window", "revision": 1, "part": {"rows": 80, "count": 5}},
+      "expect": {
+        "ok": true,
+        "rows#": 5,
+        "rows.0.case": 80,
+        "rows.0.input": {"day": "Mon", "freeze": false, "role": "engineer", "time": "16:00"},
+        "rows.0.open": false,
+        "rows.0.allowed": [{"kind": "value", "value": true}],
+        "rows.1.allowed": [{"kind": "value", "value": true}],
+        "rows.2.case": 82,
+        "rows.2.allowed": [{"kind": "value", "value": false}],
+        "rows.3.allowed": [{"kind": "value", "value": false}],
+        "rows.4.allowed": [{"kind": "value", "value": false}]
+      }
+    },
+    {
+      "note": "Assistant B submits b.star. It is right on cases 82 and 144, but it lets contractors deploy in working hours.",
+      "tool": "submit",
+      "arguments": {"project": "ops", "task": "deploy-window", "revision": 1, "source": {"$text": "b.star"}},
+      "expect": {
+        "ok": true,
+        "verdict": "rejected",
+        "problem": null,
+        "refuted#": 1,
+        "refuted.0.clause": "matches the reading",
+        "refuted.0.count": 80,
+        "refuted.0.first": 114,
+        "refuted.0.input": {"day": "Mon", "freeze": false, "role": "contractor", "time": "09:00"},
+        "refuted.0.outcome": {"kind": "value", "value": true},
+        "refuted.0.allowed": [{"kind": "value", "value": false}]
+      }
+    },
+    {
+      "note": "Assistant B submits b-fixed.star, which adds the missing role check.",
+      "tool": "submit",
+      "arguments": {"project": "ops", "task": "deploy-window", "revision": 1, "source": {"$text": "b-fixed.star"}},
+      "expect": {"ok": true, "verdict": "accepted", "refuted#": 0, "problem": null}
+    },
+    {
+      "note": "Assistant B reads its own receipts: one for b.star and one for b-fixed.star.",
+      "tool": "read",
+      "arguments": {"project": "ops", "task": "deploy-window", "revision": 1, "part": {"receipts": 0}},
+      "expect": {"ok": true, "receipts#": 2, "next": null}
+    }
+  ]
+}

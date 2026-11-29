@@ -28,6 +28,7 @@ No file here holds the scope document. The tests build it, and its hash is `3d47
 | `r4.json`, `r4.star` | Reading 4: a freeze stops admins too; engineers may still deploy at 17:00. |
 | `a.star` | An implementation of reading 2, written plainly. |
 | `b.star` | A shorter implementation that is wrong: after the freeze and the admin tests, it treats every other role as an engineer, so contractors may deploy in working hours. |
+| `b-fixed.star` | `b.star` with the missing role check added: after the freeze and the admin tests, only an engineer may deploy in working hours. It is accepted. |
 
 In every reading, engineers may deploy only Monday to Friday, only without a freeze, and from 09:00. Contractors may never deploy.
 

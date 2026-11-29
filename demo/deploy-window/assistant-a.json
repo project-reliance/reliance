@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "type": "demo-session",
+  "account": "rltest-asst-a",
+  "steps": [
+    {
+      "note": "Assistant A opens ops/deploy-window with the request and the scope of the deploy window.",
+      "tool": "propose",
+      "arguments": {
+        "project": "ops",
+        "task": "deploy-window",
+        "expects": null,
+        "open": {
+          "request": "Engineers can deploy from 9 to 5 on weekdays, unless there is a release freeze. Admins can deploy at any time.",
+          "scope_source": {"$doc": "scope.json"},
+          "scope_module": null
+        }
+      },
+      "expect": {"ok": true, "candidates": 0, "alive": 0, "question": null, "ready": true}
+    },
+    {
+      "note": "Assistant A proposes reading 1: a freeze does not stop admins, and 17:00 is closed.",
+      "tool": "propose",
+      "arguments": {
+        "project": "ops",
+        "task": "deploy-window",
+        "expects": {"$from": "head"},
+        "candidate": {"source": {"$doc": "r1.json", "drop": ["module", "scope"]}, "module": {"$text": "r1.star"}}
+      },
+      "expect": {"ok": true, "candidates": 1, "alive": 1}
+    },
+    {
+      "note": "Assistant A proposes reading 2: a freeze stops admins too, and 17:00 is closed.",
+      "tool": "propose",
+      "arguments": {
+        "project": "ops",
+        "task": "deploy-window",
+        "expects": {"$from": "head"},
+        "candidate": {"source": {"$doc": "r2.json", "drop": ["module", "scope"]}, "module": {"$text": "r2.star"}}
+      },
+      "expect": {"ok": true, "candidates": 2, "alive": 2}
+    },
+    {
+      "note": "Assistant A proposes reading 3: a freeze does not stop admins, and 17:00 is open.",
+      "tool": "propose",
+      "arguments": {
+        "project": "ops",
+        "task": "deploy-window",
+        "expects": {"$from": "head"},
+        "candidate": {"source": {"$doc": "r3.json", "drop": ["module", "scope"]}, "module": {"$text": "r3.star"}}
+      },
+      "expect": {"ok": true, "candidates": 3, "alive": 3}
+    },
+    {
+      "note": "Assistant A proposes reading 4: a freeze stops admins too, and 17:00 is open. The service asks about case 82.",
+      "tool": "propose",
+      "arguments": {
+        "project": "ops",
+        "task": "deploy-window",
+        "expects": {"$from": "head"},
+        "candidate": {"source": {"$doc": "r4.json", "drop": ["module", "scope"]}, "module": {"$text": "r4.star"}}
+      },
+      "expect": {
+        "ok": true,
+        "candidates": 4,
+        "alive": 4,
+        "ready": false,
+        "question.case": 82,
+        "question.input": {"day": "Mon", "freeze": false, "role": "engineer", "time": "17:00"},
+        "question.options#": 2,
+        "question.options.0.outcomes": [{"kind": "value", "value": false}],
+        "question.options.0.candidates": [1, 2],
+        "question.options.1.outcomes": [{"kind": "value", "value": true}],
+        "question.options.1.candidates": [3, 4]
+      }
+    },
+    {"wait": "maintainer"},
+    {
+      "note": "Assistant A submits a.star against revision 1.",
+      "tool": "submit",
+      "arguments": {"project": "ops", "task": "deploy-window", "revision": 1, "source": {"$text": "a.star"}},
+      "expect": {"ok": true, "verdict": "accepted", "refuted#": 0, "problem": null}
+    }
+  ]
+}
