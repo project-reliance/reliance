@@ -525,6 +525,68 @@ func TestOneOptionWithOneOutcome(t *testing.T) {
 	}
 }
 
+// The prompt of a relayed answer.
+const relayedPrompt = "Answer confirm, an option number, later, skip or quit: "
+
+// A relayed answer shows the options of its case. The maintainer confirms
+// it as relayed, confirms it with an option of their own, or confirms it
+// as decide later. An option with more than one outcome, or two options,
+// is asked again and nothing is sent.
+func TestRelayedAnswerChoices(t *testing.T) {
+	relayed := []proto.Relayed{{Seq: 5, Account: 2001, Case: 82, Input: deployInput("Mon", false, "engineer", "17:00"),
+		Chosen: []format.Outcome{outTrue}, Options: []proto.Option{
+			{Outcomes: []format.Outcome{outFalse}, Candidates: []int{1, 2}},
+			{Outcomes: []format.Outcome{outTrue}, Candidates: []int{3}},
+			{Outcomes: []format.Outcome{outFalse, outError}, Candidates: []int{4}},
+		}}}
+	steps := []step{
+		{"review", nil, openReview(1, relayed, question1, 1, 2, 3, 4)},
+		{"decide", checkDecide(head(1), 82, []format.Outcome{outTrue}, false, intp(5)), proto.HeadReply{Head: head(2)}},
+		{"review", nil, openReview(2, relayed, question1, 1, 2, 3, 4)},
+		{"decide", checkDecide(head(2), 82, []format.Outcome{outFalse}, false, intp(5)), proto.HeadReply{Head: head(3)}},
+		{"review", nil, openReview(3, relayed, question1, 1, 2, 3, 4)},
+		{"decide", checkDecide(head(3), 82, nil, true, intp(5)), proto.HeadReply{Head: head(4)}},
+		{"review", nil, openReview(4, relayed, question1, 1, 2, 3, 4)},
+	}
+	f, call := serve(t, steps)
+	out, status := run("confirm\n1\nlater\n3\n1,2\nx\n4\nquit\n", call, (&signer{}).sign)
+	if status != 0 || f.requests() != len(steps) {
+		t.Fatalf("status %d, %d requests; output:\n%s", status, f.requests(), out)
+	}
+	for _, want := range []string{
+		"Relayed answer 5 from uid 2001: case 82\n" +
+			`  input: {"day":"Mon","freeze":false,"role":"engineer","time":"17:00"}` + "\n" +
+			"  chosen: true\n" +
+			"  1: false (candidates 1, 2)\n" +
+			"  2: true (candidates 3)\n" +
+			"  3: false, error (candidates 4) (more than one outcome, cannot be adopted in this stage)\n" +
+			relayedPrompt,
+		"That answer does not read.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in the output", want)
+		}
+	}
+	// The answers 3 and 1,2 are each refused once, before anything is
+	// sent; x and 4 do not read. The relayed answer is asked for each of
+	// the eight answers, and the question never.
+	if n := strings.Count(out, oneOutcome+"\n"); n != 2 {
+		t.Errorf("the sentence of one outcome is said %d times, want 2", n)
+	}
+	if n := strings.Count(out, "That answer does not read.\n"); n != 2 {
+		t.Errorf("the sentence of an answer that does not read is said %d times, want 2", n)
+	}
+	if n := strings.Count(out, relayedPrompt); n != 8 {
+		t.Errorf("the relayed answer is asked %d times, want 8", n)
+	}
+	if strings.Contains(out, questionPrompt) {
+		t.Error("the question was asked before the relayed answer was confirmed")
+	}
+	if t.Failed() {
+		t.Logf("output:\n%s", out)
+	}
+}
+
 // Every text that an assistant wrote is printed escaped after the label.
 func TestModelTextIsLabeledAndEscaped(t *testing.T) {
 	hostile := "first line\nsecond \x1b[31mred\x1b[0m \\ end"

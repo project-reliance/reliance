@@ -236,16 +236,9 @@ func (c *console) open(r proto.ReviewReply) turn {
 		} else {
 			c.say("  chosen: " + showOutcomes(x.Chosen))
 		}
-		word, ok := c.choose("Answer confirm, skip or quit: ", "confirm", "skip", "quit")
-		switch {
-		case !ok:
-			return stop(statusInput)
-		case word == "quit":
-			return stop(statusDone)
-		case word == "confirm":
-			seq := x.Seq
-			return c.mutate("decide", proto.Decide{Project: c.project, Task: c.task, Expects: r.Head,
-				Case: x.Case, Chosen: x.Chosen, Later: x.Later, Confirms: &seq}, "Decided.")
+		c.showOptions(x.Options)
+		if t, skipped := c.relayed(r.Head, x); !skipped {
+			return t
 		}
 	}
 	if q := r.Question; q != nil {
@@ -262,16 +255,41 @@ func (c *console) open(r proto.ReviewReply) turn {
 	return c.mutate("freeze", proto.Freeze{Project: c.project, Task: c.task, Expects: r.Head}, "Frozen.")
 }
 
+// relayed asks what to do with one relayed answer: confirm it as relayed,
+// confirm it with the outcome of one option, or confirm it as decide
+// later. It gives true when the maintainer skips it.
+func (c *console) relayed(head string, x proto.Relayed) (turn, bool) {
+	seq := x.Seq
+	decide := proto.Decide{Project: c.project, Task: c.task, Expects: head, Case: x.Case, Confirms: &seq}
+	for {
+		answer, ok := c.ask("Answer confirm, an option number, later, skip or quit: ")
+		switch {
+		case !ok:
+			return stop(statusInput), false
+		case answer == "quit":
+			return stop(statusDone), false
+		case answer == "skip":
+			return turn{}, true
+		case answer == "confirm":
+			decide.Chosen, decide.Later = x.Chosen, x.Later
+		case answer == "later":
+			decide.Later = true
+		default:
+			chosen, problem := pickOption(answer, x.Options)
+			if problem != "" {
+				c.say(problem)
+				continue
+			}
+			decide.Chosen = chosen
+		}
+		return c.mutate("decide", decide, "Decided."), false
+	}
+}
+
 func (c *console) question(head string, q *proto.Question) turn {
 	c.say(fmt.Sprintf("Question: case %d", q.Case))
 	c.say("  input: " + showValue(q.Input))
-	for i, o := range q.Options {
-		line := fmt.Sprintf("  %d: %s (candidates %s)", i+1, showOutcomes(o.Outcomes), joinNumbers(o.Candidates))
-		if len(o.Outcomes) > 1 {
-			line += " (more than one outcome, cannot be adopted in this stage)"
-		}
-		c.say(line)
-	}
+	c.showOptions(q.Options)
 	for {
 		answer, ok := c.ask("Answer with one option number, or later, or quit: ")
 		if !ok {
@@ -285,26 +303,47 @@ func (c *console) question(head string, q *proto.Question) turn {
 			decide.Later = true
 			return c.mutate("decide", decide, "Decided.")
 		}
-		picked, ok := parseNumbers(answer, len(q.Options))
-		if !ok {
-			c.say("That answer does not read.")
-			continue
-		}
-		// A case with more than one allowed outcome cannot be adopted in
-		// this stage, and a decision cannot be replaced, so such an answer
-		// is not sent.
-		chosen := q.Options[picked[0]-1].Outcomes
-		if len(picked) > 1 || len(chosen) > 1 {
-			c.say("This stage allows one outcome per case. Choose one option with one outcome, or later.")
+		chosen, problem := pickOption(answer, q.Options)
+		if problem != "" {
+			c.say(problem)
 			continue
 		}
 		decide.Chosen = chosen
-		if len(decide.Chosen) == 0 {
-			c.say("Those options allow no outcome. Choose an option with an outcome, or later.")
-			continue
-		}
 		return c.mutate("decide", decide, "Decided.")
 	}
+}
+
+// showOptions prints the options of a case as rows of outcomes and
+// candidates.
+func (c *console) showOptions(options []proto.Option) {
+	for i, o := range options {
+		line := fmt.Sprintf("  %d: %s (candidates %s)", i+1, showOutcomes(o.Outcomes), joinNumbers(o.Candidates))
+		if len(o.Outcomes) > 1 {
+			line += " (more than one outcome, cannot be adopted in this stage)"
+		}
+		c.say(line)
+	}
+}
+
+// pickOption reads an answer of option numbers. It gives the outcome of
+// the one option named, or the sentence to say when the answer is not
+// sent.
+func pickOption(answer string, options []proto.Option) ([]format.Outcome, string) {
+	picked, ok := parseNumbers(answer, len(options))
+	if !ok {
+		return nil, "That answer does not read."
+	}
+	// A case with more than one allowed outcome cannot be adopted in this
+	// stage, and a decision cannot be replaced, so such an answer is not
+	// sent.
+	chosen := options[picked[0]-1].Outcomes
+	if len(picked) > 1 || len(chosen) > 1 {
+		return nil, "This stage allows one outcome per case. Choose one option with one outcome, or later."
+	}
+	if len(chosen) == 0 {
+		return nil, "Those options allow no outcome. Choose an option with an outcome, or later."
+	}
+	return chosen, ""
 }
 
 func (c *console) frozen(r proto.ReviewReply) turn {

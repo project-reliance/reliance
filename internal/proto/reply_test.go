@@ -83,9 +83,14 @@ func everyReply(t *testing.T) []struct {
 		{"call", CallReply{Outcome: outFalse, Case: 82, Revision: 1, InputHash: format.Hash(deployInput(t)), OutcomeHash: format.Hash(outFalse.Record())}},
 		{"review", ReviewReply{Head: hashA, State: "open", Request: "Engineers deploy 9 to 5.",
 			Candidates: []ReviewCandidate{{Number: 1, Source: agreementSource(t), Alive: true}, {Number: 2, Source: agreementSource(t)}},
+			// A relayed answer has the options of its case. A case on which
+			// no candidate agrees with the decisions has none.
 			Relayed: []Relayed{
-				{Seq: 5, Account: 2001, Case: 82, Input: deployInput(t), Chosen: []format.Outcome{outFalse}},
-				{Seq: 6, Account: 4294967295, Case: 0, Input: format.MustInt(0), Later: true},
+				{Seq: 5, Account: 2001, Case: 82, Input: deployInput(t), Chosen: []format.Outcome{outFalse}, Options: []Option{
+					{Outcomes: []format.Outcome{outFalse}, Candidates: []int{1}},
+					{Outcomes: []format.Outcome{outTrue, outError}, Candidates: []int{2}},
+				}},
+				{Seq: 6, Account: 4294967295, Case: 0, Input: format.MustInt(0), Later: true, Options: []Option{}},
 			},
 			Question: &Question{Case: 82, Input: deployInput(t), Options: []Option{{Outcomes: []format.Outcome{outFalse}, Candidates: []int{1}}, {Outcomes: []format.Outcome{outTrue}, Candidates: []int{2}}}},
 		}},
@@ -328,6 +333,15 @@ func TestReplyRefusals(t *testing.T) {
 		{"question of a frozen draft", "review", frozen, "question", val(t, `{"case":0,"input":0,"options":[{"candidates":[1],"outcomes":[]}]}`), "S6", "question"},
 		{"freeze entry is not the head", "review", frozen, "printout.freeze_entry", val(t, `"`+hashB+`"`), "S6", "printout.freeze_entry"},
 		{"candidate numbers", "review", open, "candidates[1].number", val(t, "3"), "S6", "candidates[1].number"},
+		{"relayed answer without options", "review", open, "relayed[0].options", nil, "S5", "relayed[0].options"},
+		{"relayed options not a list", "review", open, "relayed[0].options", val(t, "{}"), "S6", "relayed[0].options"},
+		{"relayed option candidate 0", "review", open, "relayed[0].options[0].candidates", val(t, "[0]"), "S6", "relayed[0].options[0].candidates[0]"},
+		{"relayed option candidate past the count", "review", open, "relayed[0].options[1].candidates", val(t, "[3]"), "S6", "relayed[0].options[1].candidates[0]"},
+		{"relayed option candidates out of order", "review", open, "relayed[0].options[0].candidates", val(t, "[2,1]"), "S6", "relayed[0].options[0].candidates[1]"},
+		{"relayed option without candidates", "review", open, "relayed[0].options[0].candidates", val(t, "[]"), "S6", "relayed[0].options[0].candidates"},
+		{"relayed option allows a limit", "review", open, "relayed[0].options[0].outcomes", val(t, `[{"kind":"limit"}]`), "S6", "relayed[0].options[0].outcomes[0]"},
+		{"relayed option names an outcome twice", "review", open, "relayed[0].options[1].outcomes", val(t, `[{"kind":"error"},{"kind":"error"}]`), "S6", "relayed[0].options[1].outcomes[1]"},
+		{"relayed option with an unknown field", "review", open, "relayed[0].options[0].extra", val(t, "1"), "S4", "relayed[0].options[0].extra"},
 		{"six rows of a clause", "review", frozen, "printout.clauses[0].rows", val(t, `[`+strings.Repeat(`{"allowed":[],"case":0,"input":0,"open":false},`, 5)+`{"allowed":[],"case":0,"input":0,"open":false}]`), "S6", "printout.clauses[0].rows"},
 		{"open row in a printout", "review", frozen, "printout.clauses[0].rows[0].open", val(t, "true"), "S6", "printout.clauses[0].rows[0].open"},
 		{"decision out of order", "review", frozen, "printout.decisions[0].seq", val(t, "1"), "S6", "printout.decisions[0].seq"},

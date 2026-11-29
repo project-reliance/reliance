@@ -87,14 +87,16 @@
 //
 // with
 //
-//	Q        {"case":I,"input":V,"options":[{"outcomes":[O, ...],"candidates":[K, ...]}, ...]}
+//	Q        {"case":I,"input":V,"options":[OPT, ...]}
+//	OPT      {"outcomes":[O, ...],"candidates":[K, ...]}
 //	DOCS     {"name":NAME,"hash":H,"length":N} four times, with the names
 //	         "agreement", "scope", "tables" and "coverage" in this order;
 //	         the hash of the first is the field "agreement"
 //	ROW      {"case":I,"input":V,"open":B,"allowed":[O, ...]}
 //	REFUTED  {"clause":NAME,"count":N,"first":I,"input":V,"outcome":O,"allowed":[O, ...]}
 //	CAND     {"number":K,"source":DOC,"alive":B}
-//	RELAYED  {"seq":S,"account":UID,"case":I,"input":V,"chosen":[O, ...] or null}
+//	RELAYED  {"seq":S,"account":UID,"case":I,"input":V,"chosen":[O, ...] or null,
+//	          "options":[OPT, ...]}
 //	P        {"store":H,"agreement":H,"freeze_entry":H,"scope":H,"scope_cases":N,
 //	          "coverage":TEXT,"clauses":[{"name":NAME,"statement":TEXT,"rows":[ROW, ...]}, ...],
 //	          "decisions":[{"seq":S,"kind":KIND,"case":I,"outcome":O or null,"relayed_by":UID or null}, ...]}
@@ -106,6 +108,10 @@
 //   - A question has at least one option. An option allows 0 or more
 //     outcomes and has 1 or more candidates K: numbers from 1 up to the
 //     number of candidates of the draft, in ascending order.
+//   - The options of a relayed answer are those of its case among the
+//     candidates that agree with the decisions in force, as the service
+//     finds them for decide. They are read as the options of a question,
+//     but the list may be empty, because no candidate may agree.
 //   - FP, the fingerprint of the maintainer's key, is 1 to 128 printable
 //     ASCII characters, such as "SHA256:" and the base64 of the digest.
 //   - BASE64 is standard base64 with padding, exactly the encoding of the

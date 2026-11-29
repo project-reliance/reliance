@@ -137,7 +137,8 @@ type ReviewCandidate struct {
 }
 
 // Relayed is an answer that an assistant relayed and the maintainer has
-// not confirmed.
+// not confirmed. Options are the options of its case, so the maintainer
+// can confirm it with another choice than the one relayed.
 type Relayed struct {
 	Seq     int
 	Account uint32
@@ -145,6 +146,7 @@ type Relayed struct {
 	Input   format.Value
 	Chosen  []format.Outcome // nil with Later
 	Later   bool
+	Options []Option
 }
 
 // PrintClause is one clause of a printout with the rows of its first
@@ -318,15 +320,25 @@ func decodeQuestion(v format.Value, path string, candidates int) (*Question, err
 		return nil, err
 	}
 	q.Input = f.Value("input")
-	items, err := f.List("options")
+	if q.Options, err = readOptions(f, "options", candidates); err != nil {
+		return nil, err
+	}
+	if len(q.Options) == 0 {
+		return nil, badField(f.Path("options"), "a question has at least one option")
+	}
+	return &q, nil
+}
+
+// readOptions reads the options of a case in a draft with candidates
+// candidates. A question and a relayed answer read them the same way.
+func readOptions(f *format.Fields, key string, candidates int) ([]Option, error) {
+	items, err := f.List(key)
 	if err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
-		return nil, badField(f.Path("options"), "a question has at least one option")
-	}
+	options := make([]Option, 0, len(items))
 	for i, item := range items {
-		of, err := format.ReadRecord(item, itemPath(f.Path("options"), i), "outcomes", "candidates")
+		of, err := format.ReadRecord(item, itemPath(f.Path(key), i), "outcomes", "candidates")
 		if err != nil {
 			return nil, err
 		}
@@ -337,9 +349,9 @@ func decodeQuestion(v format.Value, path string, candidates int) (*Question, err
 		if o.Candidates, err = readCandidateNumbers(of, "candidates", candidates); err != nil {
 			return nil, err
 		}
-		q.Options = append(q.Options, o)
+		options = append(options, o)
 	}
-	return &q, nil
+	return options, nil
 }
 
 // readCandidateNumbers reads one or more candidate numbers from 1 to most,
@@ -788,7 +800,7 @@ func decodeReviewReply(v format.Value) (ReviewReply, error) {
 	}
 	r.Relayed = make([]Relayed, len(items))
 	for i, item := range items {
-		rf, err := format.ReadRecord(item, itemPath("relayed", i), "seq", "account", "case", "input", "chosen")
+		rf, err := format.ReadRecord(item, itemPath("relayed", i), "seq", "account", "case", "input", "chosen", "options")
 		if err != nil {
 			return ReviewReply{}, err
 		}
@@ -804,6 +816,11 @@ func decodeReviewReply(v format.Value) (ReviewReply, error) {
 		}
 		x.Input = rf.Value("input")
 		if x.Chosen, x.Later, err = readChosen(rf, "chosen"); err != nil {
+			return ReviewReply{}, err
+		}
+		// The list may be empty: when no candidate agrees with the
+		// decisions in force, the case has no option.
+		if x.Options, err = readOptions(rf, "options", len(r.Candidates)); err != nil {
 			return ReviewReply{}, err
 		}
 	}
@@ -1043,15 +1060,19 @@ func (e *encoder) question(q *Question) format.Value {
 	if q == nil {
 		return format.Null()
 	}
-	options := make([]format.Value, len(q.Options))
-	for i, o := range q.Options {
+	return e.record(field("case", e.num(q.Case)), field("input", q.Input), field("options", e.options(q.Options)))
+}
+
+func (e *encoder) options(opts []Option) format.Value {
+	items := make([]format.Value, len(opts))
+	for i, o := range opts {
 		numbers := make([]format.Value, len(o.Candidates))
 		for j, k := range o.Candidates {
 			numbers[j] = e.num(k)
 		}
-		options[i] = e.record(field("outcomes", outcomes(o.Outcomes)), field("candidates", format.List(numbers)))
+		items[i] = e.record(field("outcomes", outcomes(o.Outcomes)), field("candidates", format.List(numbers)))
 	}
-	return e.record(field("case", e.num(q.Case)), field("input", q.Input), field("options", format.List(options)))
+	return format.List(items)
 }
 
 func (e *encoder) rows(rows []Row) format.Value {
@@ -1074,7 +1095,7 @@ func (e *encoder) relayed(relayed []Relayed) format.Value {
 	items := make([]format.Value, len(relayed))
 	for i, r := range relayed {
 		items[i] = e.record(field("seq", e.num(r.Seq)), field("account", e.uid(r.Account)), field("case", e.num(r.Case)),
-			field("input", r.Input), field("chosen", e.chosen(r.Chosen, r.Later)))
+			field("input", r.Input), field("chosen", e.chosen(r.Chosen, r.Later)), field("options", e.options(r.Options)))
 	}
 	return format.List(items)
 }

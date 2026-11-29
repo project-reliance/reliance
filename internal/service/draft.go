@@ -528,9 +528,18 @@ func (c *call) review(r proto.Review) (any, error) {
 		}
 		reply.Candidates = append(reply.Candidates, proto.ReviewCandidate{Number: k + 1, Source: src, Alive: slices.Contains(alive, k)})
 	}
+	// Each relayed answer has the options of its case, found as decide
+	// finds them, so the maintainer can confirm it with another choice.
+	inForce, err := st.draft.InForce(st.sc)
+	if err != nil {
+		return nil, err
+	}
+	agree := agreement.Alive(st.cands, st.sc, inForce)
 	for _, x := range st.unconfirmed() {
+		q := agreement.QuestionAt(st.cands, st.sc, agree, x.Case)
 		reply.Relayed = append(reply.Relayed, proto.Relayed{Seq: x.Seq, Account: x.Account, Case: x.Case,
-			Input: st.sc.Input(x.Case), Chosen: fromOutcomes(st.sc, x.Chosen), Later: x.Later})
+			Input: st.sc.Input(x.Case), Chosen: fromOutcomes(st.sc, x.Chosen), Later: x.Later,
+			Options: protoQuestion(st.sc, q).Options})
 	}
 	if reply.State == "open" {
 		q, ok, err := st.question()
