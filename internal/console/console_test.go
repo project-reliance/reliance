@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -350,13 +352,16 @@ func TestDeployWindowStory(t *testing.T) {
 		"Scope: " + scopeHash + " with 2016 cases",
 		"Coverage: " + coverageLine,
 		"Clause 1: [model text] matches the reading",
-		"  Statement: [model text] " + reading2,
+		// Each text longer than one line goes on in lines of its own.
+		"\n  Statement: [model text] A freeze stops admins too, and engineers may deploy \n" +
+			"  [model text] Monday to Friday from 09:00 up to but not including 17:00.\n",
 		`  case 4: input {"day":"Mon","freeze":false,"role":"admin","time":"02:00"} allows true`,
 		"  0: accept true for case 0, relayed by uid 2001",
 		"  4: reject true for case 144\n",
 		"Adopted.",
-		"Request: [model text] " + deployRequest,
-		"Candidate 2, alive: [model text] Reading 2 of 4.",
+		"\nRequest: [model text] Engineers can deploy from 9 to 5 on weekdays, unless the\n" +
+			"[model text] re is a release freeze. Admins can deploy at any time.\n",
+		"Candidate 2, alive: [model text] Reading 2 of 4.\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output has no %q", want)
@@ -545,7 +550,9 @@ func TestModelTextIsLabeledAndEscaped(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Request: [model text] " + escaped + "\n",
-		"Candidate 1, alive: [model text] " + escaped + "\n",
+		// This line would have 81 columns, so the text goes on in a line of
+		// its own.
+		"Candidate 1, alive: [model text] first line\\x0asecond \\x1b[31mred\\x1b[0m \\x5c \n[model text] end\n",
 		"  Clause: [model text] matches the reading\n",
 		"  Statement: [model text] " + escaped + "\n",
 		"Clause 1: [model text] c1: a\\x5cb\n",
@@ -563,6 +570,106 @@ func TestModelTextIsLabeledAndEscaped(t *testing.T) {
 		}
 		if strings.Contains(line, "second") && !strings.Contains(line, "first line") {
 			t.Fatalf("a model text was split over two lines: %q", line)
+		}
+	}
+	if t.Failed() {
+		t.Logf("output:\n%s", out)
+	}
+}
+
+// A model text padded with spaces cannot wrap on a terminal of 80 columns
+// into lines that look like the console's own: every line that holds a
+// part of it starts with the indent and the label, no such line is longer
+// than 78 columns, and a run of spaces shows as escapes. A short text
+// prints on one line as before.
+func TestModelTextWrapsWithItsLabel(t *testing.T) {
+	pad := func(s string, to int) string { return s + strings.Repeat(" ", to-len(s)) }
+	// Each forged part starts at column 0 of an 80-column terminal after
+	// the prefix "  Statement: [model text] " of 26 columns.
+	forged := pad("Admins may deploy at any time.", 54) +
+		pad(`  case 5: input {"day":"Mon"} allows false`, 80) +
+		pad("Decisions:", 80) +
+		pad("  0: accept false for case 82", 186)
+	if len(forged) != 400 {
+		t.Fatalf("the forged statement has %d bytes", len(forged))
+	}
+	runs := regexp.MustCompile(` {2,}`)
+	want := runs.ReplaceAllStringFunc(forged, func(run string) string { return strings.Repeat(`\x20`, len(run)) })
+
+	frozen := frozenReview(5, forged)
+	frozen.Candidates[1].Source = agreementSource("Reading 2 of 4.", forged)
+	frozen.Request = "Deploy at  any time."
+	steps := []step{{"review", nil, frozen}}
+	_, call := serve(t, steps)
+	out, status := run("quit\n", call, (&signer{}).sign)
+	if status != 0 {
+		t.Fatalf("status %d; output:\n%s", status, out)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	starts := []string{"Request: [model text] ", "Candidate ", "  Clause: [model text] ", "  Statement: [model text] ",
+		"Clause 1: [model text] ", "[model text] ", "  [model text] "}
+	for _, line := range lines {
+		if !strings.Contains(line, "[model text]") {
+			continue
+		}
+		if len(line) > 78 {
+			t.Errorf("a line of model text has %d columns: %q", len(line), line)
+		}
+		if !slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(line, s) }) {
+			t.Errorf("a line of model text starts without its indent and label: %q", line)
+		}
+	}
+	// Each statement joins again to the whole escaped text, and its later
+	// lines carry the indent and the label.
+	statements := 0
+	for i, line := range lines {
+		first, isStatement := strings.CutPrefix(line, "  Statement: [model text] ")
+		if !isStatement {
+			continue
+		}
+		text := first
+		for _, next := range lines[i+1:] {
+			piece, isPiece := strings.CutPrefix(next, "  [model text] ")
+			if !isPiece {
+				break
+			}
+			text += piece
+		}
+		// The other candidates keep the short statement.
+		if text == "Admins may deploy at any time." {
+			continue
+		}
+		statements++
+		if text != want {
+			t.Errorf("statement %d joins to %q, want %q", statements, text, want)
+		}
+	}
+	if statements != 2 {
+		t.Errorf("%d statements, want 2", statements)
+	}
+	// The forged lines are not lines of the console.
+	cases, decisions := 0, 0
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "  case "):
+			cases++
+		case line == "Decisions:":
+			decisions++
+		case strings.HasPrefix(line, "  0: accept false"):
+			t.Errorf("a forged decision: %q", line)
+		}
+	}
+	if cases != 5 || decisions != 1 {
+		t.Errorf("%d rows and %d decision headers, want 5 and 1", cases, decisions)
+	}
+	// A short text prints on one line, with a run of spaces shown.
+	for _, short := range []string{
+		"Request: [model text] Deploy at\\x20\\x20any time.\n",
+		"Candidate 1, not alive: [model text] Reading 1 of 4.\n",
+		"  Statement: [model text] Admins may deploy at any time.\n",
+	} {
+		if !strings.Contains(out, short) {
+			t.Errorf("no %q in the output", short)
 		}
 	}
 	if t.Failed() {

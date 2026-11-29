@@ -6,7 +6,8 @@
 // and it signs only through the Signer it is given. Every mutation it
 // sends names as expects the head of the review reply it follows. Every
 // text that an assistant wrote (the request, the notes, clause names and
-// statements) is printed escaped by section 9.1 after the label
+// statements) is printed escaped by section 9.1, with runs of spaces
+// escaped too, on lines of at most 78 columns that each carry the label
 // "[model text] ". Counts, cases, outcomes, hashes and the coverage line
 // carry no label, and every byte the console prints is printable ASCII.
 //
@@ -210,17 +211,17 @@ func (c *console) choose(prompt string, words ...string) (string, bool) {
 // showDraft prints the request and the candidates of the draft.
 func (c *console) showDraft(r proto.ReviewReply) {
 	c.say(fmt.Sprintf("Task %s/%s: %s, head %s", c.project, c.task, r.State, r.Head))
-	c.say("Request: " + modelText(r.Request))
+	c.sayModel("Request: ", r.Request)
 	for _, cand := range r.Candidates {
 		alive := "not alive"
 		if cand.Alive {
 			alive = "alive"
 		}
-		c.say(fmt.Sprintf("Candidate %d, %s: %s", cand.Number, alive, modelText(stringField(cand.Source, "notes"))))
+		c.sayModel(fmt.Sprintf("Candidate %d, %s: ", cand.Number, alive), stringField(cand.Source, "notes"))
 		clauses, _ := mustGet(cand.Source, "clauses").AsList()
 		for _, clause := range clauses {
-			c.say("  Clause: " + modelText(stringField(clause, "name")))
-			c.say("  Statement: " + modelText(stringField(clause, "statement")))
+			c.sayModel("  Clause: ", stringField(clause, "name"))
+			c.sayModel("  Statement: ", stringField(clause, "statement"))
 		}
 	}
 }
@@ -316,8 +317,8 @@ func (c *console) frozen(r proto.ReviewReply) turn {
 	c.say(fmt.Sprintf("Scope: %s with %d cases", p.Scope, p.ScopeCases))
 	c.say("Coverage: " + plain(p.Coverage))
 	for i, clause := range p.Clauses {
-		c.say(fmt.Sprintf("Clause %d: %s", i+1, modelText(clause.Name)))
-		c.say("  Statement: " + modelText(clause.Statement))
+		c.sayModel(fmt.Sprintf("Clause %d: ", i+1), clause.Name)
+		c.sayModel("  Statement: ", clause.Statement)
 		for _, row := range clause.Rows {
 			c.say(fmt.Sprintf("  case %d: input %s allows %s", row.Case, showValue(row.Input), showOutcomes(row.Allowed)))
 		}
@@ -457,8 +458,49 @@ func escapeAll(s string) string {
 	return b.String()
 }
 
-// modelText gives a text that an assistant wrote, escaped and labeled.
-func modelText(s string) string { return "[model text] " + escapeAll(s) }
+// modelLabel starts every line that holds a part of a model text.
+const modelLabel = "[model text] "
+
+// maxColumns is the widest line of model text. A terminal of 80 columns
+// shows such a line whole, so a text cannot wrap into a line of the
+// terminal that looks like a line of the console.
+const maxColumns = 78
+
+// modelText gives the lines of a text that an assistant wrote, escaped and
+// labeled. The first line is prefix, the label and the first piece of the
+// text. Each later piece is on a line of its own that starts with the
+// indent of prefix and the label. Pieces are cut only between escapes, and
+// no line is longer than maxColumns. A run of two or more spaces shows as
+// escapes, so that padding is visible.
+func modelText(prefix, s string) []string {
+	indent := prefix[:len(prefix)-len(strings.TrimLeft(prefix, " "))]
+	var lines []string
+	var line strings.Builder
+	line.WriteString(prefix + modelLabel)
+	empty := true // the line holds no piece of the text yet
+	for i := 0; i < len(s); i++ {
+		token := dialect.Escape(s[i : i+1])
+		if s[i] == ' ' && (i > 0 && s[i-1] == ' ' || i+1 < len(s) && s[i+1] == ' ') {
+			token = `\x20`
+		}
+		if !empty && line.Len()+len(token) > maxColumns {
+			lines = append(lines, line.String())
+			line.Reset()
+			line.WriteString(indent + modelLabel)
+		}
+		line.WriteString(token)
+		empty = false
+	}
+	return append(lines, line.String())
+}
+
+// sayModel writes a text that an assistant wrote after prefix, as the
+// lines of modelText.
+func (c *console) sayModel(prefix, s string) {
+	for _, line := range modelText(prefix, s) {
+		c.say(line)
+	}
+}
 
 // plain gives a text of the service or the system, escaped, without a
 // label.
