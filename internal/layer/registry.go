@@ -130,21 +130,26 @@ func parseRegistry(data []byte) (*Registry, error) {
 	return r, nil
 }
 
-// readHashSet reads a list of hashes in which each is listed once.
+// readHashSet reads a list of hashes in which each is listed once. The
+// hashes seen so far are kept in a map, so the time of a read grows with
+// the length of the list, not with its square: the registry is read under
+// the store lock for every transaction.
 func readHashSet(f *format.Fields, name string) ([]string, error) {
 	items, err := f.List(name)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
 	for i, item := range items {
 		h, ok := item.AsString()
 		if !ok || !format.IsHash(h) {
 			return nil, badField(fmt.Sprintf("%s[%d]", f.Path(name), i), "a hash is expected")
 		}
-		if slices.Contains(out, h) {
+		if seen[h] {
 			return nil, badField(fmt.Sprintf("%s[%d]", f.Path(name), i), "a hash is listed once")
 		}
+		seen[h] = true
 		out = append(out, h)
 	}
 	return out, nil

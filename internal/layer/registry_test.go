@@ -3,9 +3,12 @@ package layer
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"reliance/internal/format"
 	"reliance/internal/store"
@@ -152,6 +155,40 @@ func TestReadRegistryNotInitialized(t *testing.T) {
 	}
 	if r, err := ReadRegistry(s); err != nil || len(r.Tasks) != 0 {
 		t.Fatalf("ReadRegistry = %+v, %v", r, err)
+	}
+}
+
+// A registry with 50,000 receipts reads within five seconds, also under
+// the race detector while other packages are tested. A check of each hash
+// against all earlier ones takes about 40 seconds here. A hash listed
+// twice among them is still refused at the place of its second listing.
+func TestRegistryWithManyReceipts(t *testing.T) {
+	const n = 50000
+	hashes := make([]string, n)
+	for i := range hashes {
+		hashes[i] = fmt.Sprintf("%064x", i)
+	}
+	data := format.Canonical(registryDocument(&Registry{Receipts: hashes}))
+	begin := time.Now()
+	r, err := parseRegistry(data)
+	took := time.Since(begin)
+	if err != nil {
+		t.Fatalf("parseRegistry: %v", err)
+	}
+	if !slices.Equal(r.Receipts, hashes) || len(r.Tasks) != 0 || len(r.Releases) != 0 {
+		t.Fatalf("the registry read back with %d receipts, %d tasks and %d releases", len(r.Receipts), len(r.Tasks), len(r.Releases))
+	}
+	t.Logf("a registry with %d receipts read in %v", n, took)
+	if took > 5*time.Second {
+		t.Fatalf("a registry with %d receipts took %v to read", n, took)
+	}
+
+	twice := slices.Clone(hashes)
+	twice[n-1] = twice[0]
+	_, err = parseRegistry(format.Canonical(registryDocument(&Registry{Receipts: twice})))
+	var de *format.DocError
+	if !errors.As(err, &de) || de.Rule != "S6" || de.Path != "receipts[49999]" || de.Detail != "a hash is listed once" {
+		t.Fatalf("a receipt listed twice: %v; want S6 at receipts[49999]: a hash is listed once", err)
 	}
 }
 
