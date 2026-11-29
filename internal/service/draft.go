@@ -135,7 +135,7 @@ func (c *call) open(r proto.Propose) (any, error) {
 		}
 		return w, nil
 	}
-	res, prob, err := build.Build(ctx(), build.Inputs{Source: src, Module: module, Profile: p, Gate: c.s.buildGate(), Start: start})
+	res, prob, err := c.s.buildScope(build.Inputs{Source: src, Module: module, Profile: p, Gate: c.s.buildGate(), Start: start})
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func (c *call) candidate(r proto.Propose, st *taskState) (any, error) {
 		return nil, refuseWith("request invalid", err.Error())
 	}
 	srcHash := format.Hash(doc)
-	tables, record, prob, err := tabulate.BuildTables(ctx(), c.s.cfg.Start, c.s.cfg.Profile, c.s.cfg.Gate, st.sc, src, srcHash, module)
+	tables, record, prob, err := c.s.buildTables(st.sc, src, srcHash, module)
 	if err != nil {
 		return nil, err
 	}

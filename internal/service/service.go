@@ -52,6 +52,13 @@ type Service struct {
 	// txMu keeps two transactions of this process apart. The store lock
 	// belongs to the open Store, which takes it once at a time.
 	txMu sync.Mutex
+
+	// workers holds one token while a request of this service runs
+	// workers, so the service keeps the worker limit of its profile.
+	workers chan struct{}
+	// workerWait is how long a request waits for the workers. Tests make
+	// it shorter.
+	workerWait time.Duration
 }
 
 // New checks the configuration, reads the identity of the store, and
@@ -76,7 +83,8 @@ func New(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{cfg: cfg, storeID: id, profileHash: cfg.Profile.Hash(), challenges: layer.NewChallenges(cfg.Random, cfg.Now)}
+	s := &Service{cfg: cfg, storeID: id, profileHash: cfg.Profile.Hash(), challenges: layer.NewChallenges(cfg.Random, cfg.Now),
+		workers: make(chan struct{}, 1), workerWait: workerWait}
 	unlock, err := cfg.Store.Lock(lockWait)
 	if err != nil {
 		return nil, err

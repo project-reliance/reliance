@@ -136,7 +136,7 @@ func (c *call) submit(r proto.Submit) (any, error) {
 	}
 	source := []byte(r.Source)
 	srcHash := format.HashBytes(source)
-	at, record, prob, err := tabulate.Tabulate(ctx(), c.s.cfg.Start, c.s.cfg.Profile, c.s.cfg.Gate, st.sc, source)
+	at, record, prob, err := c.s.tabulateArtifact(st.sc, source)
 	if err != nil {
 		return nil, err
 	}
