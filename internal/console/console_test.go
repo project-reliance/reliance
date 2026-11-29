@@ -525,6 +525,42 @@ func TestOneOptionWithOneOutcome(t *testing.T) {
 	}
 }
 
+// After the coverage line, the frozen view says which rows it shows, and
+// warns when only one reading was proposed or no question was asked.
+func TestFrozenViewWarnings(t *testing.T) {
+	const (
+		shown      = "Shown: up to 5 rows of each clause, spread from its first to its last covered case.\n"
+		oneReading = "Warning: only one candidate reading was proposed, so no question compared readings.\n"
+		noQuestion = "Warning: no question was asked.\n"
+	)
+	for _, tc := range []struct {
+		name         string
+		candidates   int
+		noDecisions  bool
+		wantWarnings string
+	}{
+		{"four readings and decisions", 4, false, ""},
+		{"one reading and decisions", 1, false, oneReading},
+		{"four readings and no decision", 4, true, noQuestion},
+		{"one reading and no decision", 1, true, oneReading + noQuestion},
+	} {
+		fr := frozenReview(5, reading2)
+		fr.Candidates = fr.Candidates[:tc.candidates]
+		if tc.noDecisions {
+			fr.Printout.Decisions = []proto.PrintDecision{}
+		}
+		_, call := serve(t, []step{{"review", nil, fr}})
+		out, status := run("quit\n", call, (&signer{}).sign)
+		want := "Coverage: " + coverageLine + "\n" + shown + tc.wantWarnings + "Clause 1: "
+		if status != 0 || !strings.Contains(out, want) {
+			t.Errorf("%s: status %d, no %q in the output:\n%s", tc.name, status, want, out)
+		}
+		if n := strings.Count(out, "Warning: "); n != strings.Count(tc.wantWarnings, "Warning: ") {
+			t.Errorf("%s: %d warnings in the output:\n%s", tc.name, n, out)
+		}
+	}
+}
+
 // The prompt of a relayed answer.
 const relayedPrompt = "Answer confirm, an option number, later, skip or quit: "
 

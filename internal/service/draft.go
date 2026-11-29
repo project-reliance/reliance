@@ -566,13 +566,19 @@ func (c *call) printout(st *taskState) (*proto.Printout, error) {
 	}
 	p := &proto.Printout{Store: c.s.storeID, Agreement: ag.hash, FreezeEntry: st.draft.FreezeEntry,
 		Scope: st.sc.Hash(), ScopeCases: st.sc.Cases(), Coverage: agreement.CoverageLine(ag.cov, st.sc)}
-	// The rows of every clause are the first covered cases with the
-	// outcomes that the agreement allows there.
-	var rows []proto.Row
-	for i := 0; i < st.sc.Cases() && len(rows) < proto.PrintRows; i++ {
+	// The rows of every clause are covered cases spread from the first to
+	// the last, with the outcomes that the agreement allows there. Rows
+	// from the whole table show more of it than its first cases do.
+	var covered []int
+	for i := 0; i < st.sc.Cases(); i++ {
 		if !ag.cov.Open(i) {
-			rows = append(rows, proto.Row{Case: i, Input: st.sc.Input(i), Allowed: fromOutcomes(st.sc, agreement.Allowed(ag.tables, st.sc, i))})
+			covered = append(covered, i)
 		}
+	}
+	var rows []proto.Row
+	for _, at := range spreadRows(len(covered)) {
+		i := covered[at]
+		rows = append(rows, proto.Row{Case: i, Input: st.sc.Input(i), Allowed: fromOutcomes(st.sc, agreement.Allowed(ag.tables, st.sc, i))})
 	}
 	for _, cl := range ag.doc.clauses {
 		p.Clauses = append(p.Clauses, proto.PrintClause{Name: cl.name, Statement: cl.statement, Rows: rows})
@@ -590,6 +596,26 @@ func (c *call) printout(st *taskState) (*proto.Printout, error) {
 		p.Decisions = append(p.Decisions, pd)
 	}
 	return p, nil
+}
+
+// spreadRows gives the positions of the rows that a printout shows among n
+// covered cases, in ascending order. With k = min(PrintRows, n) they are
+// round(i*(n-1)/(k-1)) for i from 0 to k-1, or just 0 when k is 1, so the
+// first and the last covered case are always among them.
+func spreadRows(n int) []int {
+	k := min(proto.PrintRows, n)
+	switch k {
+	case 0:
+		return []int{}
+	case 1:
+		return []int{0}
+	}
+	at := make([]int, k)
+	for i := range at {
+		// Rounding half up in whole numbers.
+		at[i] = (2*i*(n-1) + (k - 1)) / (2 * (k - 1))
+	}
+	return at
 }
 
 // parseTables reads tables that a build gave, as any reader reads them.

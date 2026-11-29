@@ -355,6 +355,16 @@ func (c *console) frozen(r proto.ReviewReply) turn {
 	c.say("Freeze entry: " + p.FreezeEntry)
 	c.say(fmt.Sprintf("Scope: %s with %d cases", p.Scope, p.ScopeCases))
 	c.say("Coverage: " + plain(p.Coverage))
+	// The maintainer signs the whole table but sees a few rows of it, so
+	// the view says which rows they are, and warns when no question
+	// compared readings against each other.
+	c.say(fmt.Sprintf("Shown: up to %d rows of each clause, spread from its first to its last covered case.", proto.PrintRows))
+	if len(r.Candidates) == 1 {
+		c.say("Warning: only one candidate reading was proposed, so no question compared readings.")
+	}
+	if len(p.Decisions) == 0 {
+		c.say("Warning: no question was asked.")
+	}
 	for i, clause := range p.Clauses {
 		c.sayModel(fmt.Sprintf("Clause %d: ", i+1), clause.Name)
 		c.sayModel("  Statement: ", clause.Statement)

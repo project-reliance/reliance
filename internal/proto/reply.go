@@ -149,11 +149,10 @@ type Relayed struct {
 	Options []Option
 }
 
-// PrintClause is one clause of a printout with the rows of its first
-// covered cases.
+// PrintClause is one clause of a printout with rows of its covered cases.
 type PrintClause struct {
 	Name, Statement string
-	Rows            []Row // at most five rows: the first covered cases
+	Rows            []Row // at most five rows of covered cases, spread from the first to the last
 }
 
 // PrintDecision is one decision of the log.

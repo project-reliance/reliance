@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"testing"
 
 	"reliance/internal/format"
@@ -28,6 +29,49 @@ func sameOptions(a, b []proto.Option) bool {
 		}
 	}
 	return true
+}
+
+// The rows of a printout are spread over the covered cases: with n covered
+// cases and k = min(5, n), the positions round(i*(n-1)/(k-1)) for i from
+// 0 to k-1, so the first and the last covered case are always shown.
+func TestSpreadRows(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want []int
+	}{
+		{0, []int{}},
+		{1, []int{0}},
+		{2, []int{0, 1}},
+		{5, []int{0, 1, 2, 3, 4}},
+		{6, []int{0, 1, 3, 4, 5}},
+		{100, []int{0, 25, 50, 74, 99}},
+	} {
+		if got := spreadRows(tc.n); !slices.Equal(got, tc.want) {
+			t.Errorf("n = %d: the positions %v, want %v", tc.n, got, tc.want)
+		}
+	}
+}
+
+// The printout of the story shows the rows of the cases 0, 504, 1008,
+// 1511 and 2015 of its 2016 covered cases, in the order of cases.
+func TestPrintoutRowsAreSpread(t *testing.T) {
+	f := newFixture(t, false)
+	f.frozenDraft()
+	rv := f.ok(maintainerUID, proto.Review{Project: project, Task: taskName}).(proto.ReviewReply)
+	want := []int{0, 504, 1008, 1511, 2015}
+	for _, cl := range rv.Printout.Clauses {
+		var cases []int
+		for _, row := range cl.Rows {
+			cases = append(cases, row.Case)
+		}
+		if !slices.Equal(cases, want) {
+			t.Errorf("the clause %q shows the cases %v, want %v", cl.Name, cases, want)
+		}
+	}
+	last := rv.Printout.Clauses[0].Rows[4]
+	if !format.Equal(last.Input, deployInput("Sun", true, "contractor", "23:30")) {
+		t.Errorf("the input of case 2015 is %s", format.Canonical(last.Input))
+	}
 }
 
 // A relayed answer comes to the maintainer with the options of its case,
