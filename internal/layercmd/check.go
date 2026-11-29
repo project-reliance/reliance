@@ -129,6 +129,11 @@ func Check(m Machine) Result {
 		c.fault("%s does not read: %v", TrustPath, err)
 		return c.result(0)
 	}
+	// The service runs generated code and owns the store, so it must not
+	// have the rights of the administrator.
+	if t.Service == 0 {
+		c.fault("the trust file names uid 0 as the service account")
+	}
 	users, err := m.Users()
 	if err != nil {
 		c.fault("/etc/passwd does not read: %v", err)
@@ -142,6 +147,7 @@ func Check(m Machine) Result {
 	db := accounts{users: users, groups: groups}
 	c.checkOneName(t, db)
 	c.checkAccounts(t, db)
+	c.checkClientGroup(t, db)
 	c.checkPlaces(t)
 	c.checkPrograms()
 	maintainer, ok := maintainerUID(t)
@@ -306,6 +312,57 @@ func (c *checker) checkAccounts(t *layer.Trust, db accounts) {
 				c.fault("%s is in the group %s, which is neither its own group nor the client group", who, db.groupName(gid))
 			}
 		}
+	}
+}
+
+// checkClientGroup checks that every member of the client group is an
+// enrolled account or the service account, because every member can
+// connect to the socket. The members are the names that /etc/group lists
+// for the group, then the accounts of /etc/passwd whose own group it is.
+// A name is named by the trust file only when every account with that
+// name is, so a name that is not in /etc/passwd is a fault too.
+func (c *checker) checkClientGroup(t *layer.Trust, db accounts) {
+	named := map[uint32]bool{t.Service: true}
+	for _, a := range t.Accounts {
+		named[a.UID] = true
+	}
+	trusted := func(name string) bool {
+		found := false
+		for _, u := range db.users {
+			if u.Name == name {
+				if !named[u.UID] {
+					return false
+				}
+				found = true
+			}
+		}
+		return found
+	}
+	// The group is shown by its first name in /etc/group, or by its gid
+	// when it has none there.
+	groupName, listed := fmt.Sprint(t.Group), false
+	var members []string
+	for _, g := range db.groups {
+		if g.GID != t.Group {
+			continue
+		}
+		if !listed {
+			groupName, listed = g.Name, true
+		}
+		members = append(members, g.Members...)
+	}
+	for _, u := range db.users {
+		if u.GID == t.Group {
+			members = append(members, u.Name)
+		}
+	}
+	reported := map[string]bool{}
+	for _, name := range members {
+		if reported[name] || trusted(name) {
+			continue
+		}
+		reported[name] = true
+		c.fault("the client group %s has the member %s, which the trust file does not name", groupName, name)
 	}
 }
 

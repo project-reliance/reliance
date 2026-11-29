@@ -87,8 +87,15 @@ func newServiceSetup(t *testing.T, withLayer bool) serviceSetup {
 }
 
 // writeTrust writes the trust file with the store identity id and the
-// client group.
+// client group, and the account of the test as the service account.
 func (su serviceSetup) writeTrust(t *testing.T, id string, group int) {
+	t.Helper()
+	su.writeTrustAs(t, id, group, os.Getuid())
+}
+
+// writeTrustAs writes the trust file with the store identity id, the
+// client group and the service uid.
+func (su serviceSetup) writeTrustAs(t *testing.T, id string, group, service int) {
 	t.Helper()
 	pub := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
 	sshString := func(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
@@ -96,7 +103,7 @@ func (su serviceSetup) writeTrust(t *testing.T, id string, group int) {
 	text := fmt.Sprintf(`{"format":1,"type":"trust","store":"%s","service":%d,"group":%d,"socket":"%s","key":"%s",`+
 		`"namespace":"reliance-adopt-1","accounts":[{"uid":%d,"role":"maintainer","projects":[]},`+
 		`{"uid":%d,"role":"assistant","projects":["ops"]},{"uid":%d,"role":"build","projects":["ops"]}]}`,
-		id, os.Getuid(), group, su.socket, key, svcMaintainer, svcAssistant, svcBuild)
+		id, service, group, su.socket, key, svcMaintainer, svcAssistant, svcBuild)
 	if err := os.WriteFile(su.trustPath, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +230,52 @@ func TestServiceRefusesToStart(t *testing.T) {
 			}
 			if tc.want == "" && !strings.HasPrefix(run.out, `{"faults":[`) {
 				t.Fatalf("output %q", run.out)
+			}
+			if _, err := os.Lstat(su.socket); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("a socket was made: %v", err)
+			}
+		})
+	}
+}
+
+// The command does not start when it runs as another account than the
+// service account of the trust file, or when that account is uid 0. Each
+// fault names the uid it runs as and the service uid.
+func TestServiceRefusesWrongServiceAccount(t *testing.T) {
+	own := os.Getuid()
+	tests := []struct {
+		name    string
+		service int // the service uid of the trust file
+		euid    int // the uid that the command runs as
+		faults  []string
+	}{
+		{"another account", own + 1, own, []string{
+			fmt.Sprintf("the service runs as uid %d, not as the service account %d of the trust file", own, own+1)}},
+		{"uid 0 as the service", 0, 0, []string{
+			"the trust file names uid 0 as the service account; the service runs as uid 0"}},
+		{"uid 0 as the service of another account", 0, own, []string{
+			fmt.Sprintf("the service runs as uid %d, not as the service account 0 of the trust file", own),
+			fmt.Sprintf("the trust file names uid 0 as the service account; the service runs as uid %d", own)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setServiceAccounts(t, 60001)
+			old := effectiveUID
+			effectiveUID = func() int { return tc.euid }
+			t.Cleanup(func() { effectiveUID = old })
+			su := newServiceSetup(t, true)
+			su.writeTrustAs(t, su.id, os.Getgid(), tc.service)
+			stop := make(chan os.Signal, 1)
+			done, started := startService(t, su, stop)
+			if started {
+				stop <- syscall.SIGTERM
+				<-done
+				t.Fatal("the service started")
+			}
+			run := <-done
+			want := `{"faults":["` + strings.Join(tc.faults, `","`) + `"],"problem":"setup not safe"}` + "\n"
+			if run.status != 2 || run.out != want {
+				t.Fatalf("status %d, output %q, want 2 %q", run.status, run.out, want)
 			}
 			if _, err := os.Lstat(su.socket); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("a socket was made: %v", err)

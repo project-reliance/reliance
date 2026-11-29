@@ -176,6 +176,14 @@ func TestCheckCleanMachine(t *testing.T) {
 	expectResult(t, "clean", Check(cleanMachine()), `{"checked":3}`, StatusDone)
 }
 
+// The maintainer is enrolled, so it may be a member of the client group,
+// as the setup of the demonstration makes it.
+func TestCheckMaintainerInClientGroup(t *testing.T) {
+	m := cleanMachine()
+	m.groups[3].Members = append(m.groups[3].Members, "maint")
+	expectResult(t, "maintainer in the client group", Check(m), `{"checked":3}`, StatusDone)
+}
+
 // A public key file is matched by its key alone, whatever its comment.
 // ssh-keygen with an empty comment writes the key and one space; a comment
 // may hold spaces; a file may end without a newline or with CRLF.
@@ -236,8 +244,10 @@ func TestCheckFaults(t *testing.T) {
 			[]string{"uid 1001 (asst) is in the group 1000 (maint), which is not its own: uid 1000 (maint) has it too"}},
 		{"an assistant whose group lists another member", func(m *fakeMachine) { m.groups[5].Members = []string{"maint"} },
 			[]string{"uid 1001 (asst) is in the group 1001 (asst), which is not its own: maint is a member"}},
+		// The client group still lists the name of the missing account, and
+		// no account with that name is one the trust file names.
 		{"an enrolled uid without an account", func(m *fakeMachine) { m.users = m.users[:4] },
-			[]string{"uid 1002 is not in /etc/passwd"}},
+			[]string{"uid 1002 is not in /etc/passwd", "the client group reliance-clients has the member bld, which the trust file does not name"}},
 		{"a place with the wrong mode", func(m *fakeMachine) { m.entries["/opt/reliance/bin"] = dir(0, 0, 0o775) },
 			[]string{"/opt/reliance/bin has mode 0775, not 0755"}},
 		{"a socket directory of another group", func(m *fakeMachine) { m.entries["/var/lib/reliance/sock"] = dir(serviceUID, 10, 0o750) },
@@ -300,6 +310,36 @@ func TestCheckFaults(t *testing.T) {
 		{"a second name for the service", func(m *fakeMachine) {
 			m.users = append(m.users, User{Name: "reliance-alias", UID: serviceUID, GID: serviceUID, Home: "/var/lib/reliance"})
 		}, []string{"uid 990 has more than one name in /etc/passwd: reliance, reliance-alias"}},
+
+		// The service account is never uid 0. The places of the service
+		// belong to uid 0 here and the client group lists no other service
+		// account, so the one fault is the service uid itself.
+		{"the service is uid 0", func(m *fakeMachine) {
+			m.files["/etc/reliance/trust.json"] = strings.Replace(m.files["/etc/reliance/trust.json"], `"service":990`, `"service":0`, 1)
+			m.entries["/var/lib/reliance/store"] = dir(0, 0, 0o700)
+			m.entries["/var/lib/reliance/sock"] = dir(0, clientGID, 0o750)
+			m.groups[3].Members = []string{"asst", "bld"}
+		}, []string{"the trust file names uid 0 as the service account"}},
+
+		// Every account in the client group can connect to the socket, so
+		// each one is an enrolled account or the service account.
+		{"a client group member that the trust file does not name", func(m *fakeMachine) {
+			m.users = append(m.users, User{Name: "other", UID: 1500, GID: 1500, Home: "/home/other"})
+			m.groups[3].Members = append(m.groups[3].Members, "other")
+		}, []string{"the client group reliance-clients has the member other, which the trust file does not name"}},
+		{"a client group member that is not in /etc/passwd", func(m *fakeMachine) {
+			m.groups[3].Members = append(m.groups[3].Members, "ghost")
+		}, []string{"the client group reliance-clients has the member ghost, which the trust file does not name"}},
+		{"an account whose own group is the client group", func(m *fakeMachine) {
+			m.users = append(m.users, User{Name: "other", UID: 1500, GID: clientGID, Home: "/home/other"})
+		}, []string{"the client group reliance-clients has the member other, which the trust file does not name"}},
+		{"a member listed twice and by its own group", func(m *fakeMachine) {
+			m.users = append(m.users, User{Name: "other", UID: 1500, GID: clientGID, Home: "/home/other"})
+			m.groups[3].Members = append(m.groups[3].Members, "other", "other")
+		}, []string{"the client group reliance-clients has the member other, which the trust file does not name"}},
+		{"a member name that a second, unnamed uid has too", func(m *fakeMachine) {
+			m.users = append(m.users, User{Name: "asst", UID: 1500, GID: 1500, Home: "/home/asst2"})
+		}, []string{"the client group reliance-clients has the member asst, which the trust file does not name"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

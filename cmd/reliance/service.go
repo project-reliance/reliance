@@ -37,6 +37,10 @@ const (
 // groups. Tests give it accounts in memory.
 var serviceAccounts layercmd.AccountDB = layercmd.Host{}
 
+// effectiveUID gives the account that the service runs as. Tests give it
+// other accounts, uid 0 among them.
+var effectiveUID = os.Geteuid
+
 // runService runs reliance service [--trust PATH] [--store PATH] until
 // SIGINT or SIGTERM.
 func runService(args []string, stdout, stderr io.Writer) int {
@@ -93,7 +97,8 @@ func serveService(args []string, stdout, stderr io.Writer, stop <-chan os.Signal
 		return emitProblem(stdout, stderr, command, err)
 	}
 	places := []string{installedBinDir, filepath.Dir(trustPath), clean, filepath.Dir(trust.Socket)}
-	if faults := startChecks(trust, serviceAccounts, places); len(faults) > 0 {
+	faults := serviceAccountChecks(trust, effectiveUID())
+	if faults = append(faults, startChecks(trust, serviceAccounts, places)...); len(faults) > 0 {
 		items := make([]format.Value, len(faults))
 		for i, f := range faults {
 			items[i] = textValue(f)
@@ -165,6 +170,22 @@ func serviceWorkers(ctx context.Context, role tabulate.Role, p *profile.Profile)
 		return nil, err
 	}
 	return w, nil
+}
+
+// serviceAccountChecks check the account that the service runs as: it is
+// the service account of the trust file, whose uid clients check before
+// they send a byte, and that account is not uid 0, because the service
+// runs generated code. Each fault names the uid the service runs as and
+// the service uid.
+func serviceAccountChecks(t *layer.Trust, euid int) []string {
+	var faults []string
+	if int64(euid) != int64(t.Service) {
+		faults = append(faults, fmt.Sprintf("the service runs as uid %d, not as the service account %d of the trust file", euid, t.Service))
+	}
+	if t.Service == 0 {
+		faults = append(faults, fmt.Sprintf("the trust file names uid 0 as the service account; the service runs as uid %d", euid))
+	}
+	return faults
 }
 
 // startChecks are the checks of section 22.1 that an account without
