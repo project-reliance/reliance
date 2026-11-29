@@ -486,6 +486,59 @@ func TestDeadlines(t *testing.T) {
 	}
 }
 
+// jsonEscape gives the JSON escape of a code point with lowercase hex,
+// built from its parts so that no escape is written raw in this file.
+func jsonEscape(cp rune) string { return fmt.Sprintf("%cu%04x", '\\', cp) }
+
+// A tool result writes the delete, C1 and bidirectional controls and the
+// line and paragraph separators as JSON escapes. Its neighbours stay raw,
+// and the text after the header is JSON with the value of the reply.
+func TestToolTextEscapesControls(t *testing.T) {
+	escaped := []rune{0x7f, 0x80, 0x9b, 0x9f, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202c, 0x202e, 0x2066, 0x2068, 0x2069}
+	kept := []rune{0x7e, 0xa0, 0xe9, 0x200d, 0x2010, 0x2027, 0x202f, 0x2065, 0x206a}
+	var text, want strings.Builder
+	for _, r := range escaped {
+		text.WriteString("x" + string(r))
+		want.WriteString("x" + jsonEscape(r))
+	}
+	for _, r := range kept {
+		text.WriteString("y" + string(r))
+		want.WriteString("y" + string(r))
+	}
+	detail := text.String()
+	reply := wire.Refusal("stale state", &detail)
+	got := toolText(reply)
+	wantText := resultHeader + `{"detail":"` + want.String() + `","format":1,"ok":false,"refusal":"stale state","type":"reply"}`
+	if got != wantText {
+		t.Fatalf("got  %q\nwant %q", got, wantText)
+	}
+	for _, r := range []rune{0x9b, 0x202e, 0x2028} {
+		if strings.ContainsRune(got, r) || !strings.Contains(got, jsonEscape(r)) {
+			t.Errorf("the code point %U is not escaped", r)
+		}
+	}
+	// The strict decoder and encoding/json read the same value.
+	body := strings.TrimPrefix(got, resultHeader)
+	v, err := format.Decode([]byte(body), format.DefaultLimits())
+	if err != nil || !format.Equal(v, reply) {
+		t.Fatalf("the text does not read as the reply: %v", err)
+	}
+	var plain struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(body), &plain); err != nil || plain.Detail != detail {
+		t.Fatalf("encoding/json reads %q, %v", plain.Detail, err)
+	}
+
+	// A reply with none of them comes out as before: the header and the
+	// canonical text.
+	other := "plain é, a tab\t and \"quotes\""
+	reply = wire.Refusal("stale state", &other)
+	if got := toolText(reply); got != resultHeader+string(format.Canonical(reply)) {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestDiagnosticsArePrintable(t *testing.T) {
 	var b bytes.Buffer
 	diagnose(&b, "bad \x1b[31m byte \xff and \\ and é")
