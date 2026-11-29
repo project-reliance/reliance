@@ -72,14 +72,14 @@ func (s *Store) Has(hash string) bool {
 
 // openObjectDir opens the handle of the directory of two digits for the
 // object hash from the handle of objects, and tests it as step 2 of
-// reading requires. An absent directory gives an error that wraps both
-// ErrEvidenceMissing and errAbsent.
+// reading requires. An absent directory gives an error that wraps
+// ErrEvidenceMissing, ErrUnknownObject and errAbsent.
 func (s *Store) openObjectDir(hash string) (*entry, error) {
 	dd := hash[:2]
 	dir, err := openHandle(s.objects.fd, dd)
 	switch {
 	case errors.Is(err, errAbsent):
-		return nil, fmt.Errorf("%w: directory %w", ErrEvidenceMissing, err)
+		return nil, fmt.Errorf("%w: %w: directory %w", ErrEvidenceMissing, ErrUnknownObject, err)
 	case err != nil:
 		return nil, err
 	}
@@ -98,14 +98,16 @@ func (s *Store) openObjectDir(hash string) (*entry, error) {
 // two digits. It tests the file on its handle, opens its content, tests
 // it again, and reads at most one byte more than the size limit. It uses
 // exactly the bytes it read. It gives the open file too, so that the
-// caller can flush it. An absent file gives an error that wraps both
-// ErrEvidenceMissing and errAbsent.
+// caller can flush it. An absent file gives an error that wraps
+// ErrEvidenceMissing, ErrUnknownObject and errAbsent. A file that goes away
+// between its handle and its content changed while it was opened, so it is
+// not an absent object.
 func (s *Store) readObject(dir *entry, hash string) ([]byte, *entry, error) {
 	rest := hash[2:]
 	h, err := openHandle(dir.fd, rest)
 	switch {
 	case errors.Is(err, errAbsent):
-		return nil, nil, fmt.Errorf("%w: object %w", ErrEvidenceMissing, err)
+		return nil, nil, fmt.Errorf("%w: %w: object %w", ErrEvidenceMissing, ErrUnknownObject, err)
 	case err != nil:
 		return nil, nil, err
 	}

@@ -50,6 +50,14 @@ var (
 	ErrCannotMake      = errors.New("cannot make a store here")
 )
 
+// ErrUnknownObject is wrapped, together with ErrEvidenceMissing, by the
+// error of Get when the directory of two digits or the file of the object
+// is absent. A command that took the name from its command line reports
+// unknown object (docs/interface.md section 9.2). Every other caller keeps
+// evidence missing, because an object that another object names must be
+// there.
+var ErrUnknownObject = errors.New("unknown object")
+
 // These two errors report a wrong use of the package by its caller.
 var (
 	ErrNotLocked = errors.New("the store is not locked by this process")
@@ -233,6 +241,95 @@ func (s *Store) Kind() Kind { return s.kind }
 
 // Created gives the time at which the store was made, in UTC.
 func (s *Store) Created() time.Time { return s.created }
+
+// ErrAbsent is the error of ReadRoot when nothing is at the name.
+var ErrAbsent = errors.New("absent")
+
+// ReadRoot reads one of the fixed root files "layer.json" or "registry.json"
+// of the store, by the reading steps of interface section 2.3 (no link
+// followed, regular file, owned by the effective user, not writable by group
+// or others, at most MaxObjectBytes). An absent file gives ErrAbsent.
+//
+// Every other failure of those steps wraps ErrEvidenceMissing. Any other
+// name is refused, so no name from outside reaches the store directory.
+func (s *Store) ReadRoot(name string) ([]byte, error) {
+	if !isRootFile(name) {
+		return nil, fmt.Errorf("%q is not a root file of the layer", name)
+	}
+	h, err := openHandle(s.top.fd, name)
+	switch {
+	case errors.Is(err, errAbsent):
+		return nil, fmt.Errorf("%w: %s", ErrAbsent, name)
+	case err != nil:
+		return nil, err
+	}
+	defer h.close()
+	if !h.isRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrEvidenceMissing, name)
+	}
+	if !h.safe(s.user, noWrite) {
+		return nil, fmt.Errorf("%w: %s is open to others", ErrEvidenceMissing, name)
+	}
+	c, err := openFileContent(s.top.fd, name, h, syscall.O_RDONLY)
+	switch {
+	case errors.Is(err, errChanged):
+		return nil, fmt.Errorf("%w: %v", ErrEvidenceMissing, err)
+	case err != nil:
+		return nil, err
+	}
+	defer c.close()
+	if !c.safe(s.user, noWrite) {
+		return nil, fmt.Errorf("%w: %s is open to others", ErrEvidenceMissing, name)
+	}
+	data, err := io.ReadAll(io.LimitReader(fdReader(c.fd), MaxObjectBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	if tooLarge(int64(len(data))) {
+		return nil, fmt.Errorf("%w: %s is too large", ErrEvidenceMissing, name)
+	}
+	return data, nil
+}
+
+// ReplaceRoot replaces one of those two files: write to a new file in tmp/,
+// flush it, rename it over the name, flush the store directory. The caller
+// holds the lock. Any other name is refused.
+//
+// These two files are the only ones that the layer replaces, so this is the
+// one rename of the package that may replace a name. A link at the name is
+// replaced itself and never followed. A failure before the rename leaves the
+// old file in place.
+func (s *Store) ReplaceRoot(name string, data []byte) error {
+	if !isRootFile(name) {
+		return fmt.Errorf("%q is not a root file of the layer", name)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.lockFile == nil {
+		return ErrNotLocked
+	}
+	if tooLarge(int64(len(data))) {
+		return fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
+	}
+	tmpName, err := s.writeTemp(data)
+	if err != nil {
+		return err
+	}
+	err = retry(func() error { return syscall.Renameat(s.tmp.fd, tmpName, s.top.fd, name) })
+	if err != nil {
+		unlinkAt(s.tmp.fd, tmpName)
+		return fmt.Errorf("put %s in place: %w", name, err)
+	}
+	if err := flushDir(s.top, "the store directory"); err != nil {
+		return err
+	}
+	return flushDir(s.tmp, "tmp")
+}
+
+// isRootFile reports whether name is one of the two root files of the layer.
+func isRootFile(name string) bool {
+	return name == "layer.json" || name == "registry.json"
+}
 
 // safeEntry reports whether an entry with this owner and these permission
 // bits is safe: it belongs to the user, and it has none of the forbidden bits.

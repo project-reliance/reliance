@@ -301,6 +301,133 @@ func TestHas(t *testing.T) {
 	}
 }
 
+// The four rows of the table for a hash on the command line
+// (docs/interface.md section 9.2). An absent object wraps ErrUnknownObject
+// and ErrEvidenceMissing, so a caller that names the object from another
+// object keeps evidence missing. An object that is there and cannot be used
+// wraps ErrEvidenceMissing alone. Any other error of the operating system
+// wraps neither. An object that passes gives its bytes, and the caller
+// decides on its kind.
+func TestGetTellsAbsentFromUnusable(t *testing.T) {
+	requireNotRoot(t)
+	const (
+		absent = iota
+		unusable
+		failure
+		passes
+	)
+	objectPath := func(dir string) string { return filepath.Join(dir, arrayFile) }
+	objectDir := func(dir string) string { return filepath.Join(dir, "objects", "4f") }
+	replace := func(t *testing.T, path string, make func(string) error) {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := make(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name   string
+		change func(t *testing.T, dir string)
+		want   int
+	}{
+		{"no directory of two digits", func(t *testing.T, dir string) {
+			if err := os.RemoveAll(objectDir(dir)); err != nil {
+				t.Fatal(err)
+			}
+		}, absent},
+		{"no entry in the directory of two digits", func(t *testing.T, dir string) {
+			if err := os.Remove(objectPath(dir)); err != nil {
+				t.Fatal(err)
+			}
+		}, absent},
+		{"the directory of two digits is a file", func(t *testing.T, dir string) {
+			replace(t, objectDir(dir), func(p string) error { return os.WriteFile(p, []byte("[]"), 0o600) })
+		}, unusable},
+		{"the directory of two digits is a symbolic link", func(t *testing.T, dir string) {
+			other := t.TempDir()
+			if err := os.WriteFile(filepath.Join(other, arrayName[2:]), []byte("[]"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replace(t, objectDir(dir), func(p string) error { return os.Symlink(other, p) })
+		}, unusable},
+		{"the entry is a directory", func(t *testing.T, dir string) {
+			replace(t, objectPath(dir), func(p string) error { return os.Mkdir(p, 0o700) })
+		}, unusable},
+		{"the entry is a symbolic link", func(t *testing.T, dir string) {
+			copyPath := filepath.Join(t.TempDir(), "copy")
+			if err := os.WriteFile(copyPath, []byte("[]"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replace(t, objectPath(dir), func(p string) error { return os.Symlink(copyPath, p) })
+		}, unusable},
+		{"the directory of two digits is writable by the group", func(t *testing.T, dir string) {
+			if err := os.Chmod(objectDir(dir), 0o770); err != nil {
+				t.Fatal(err)
+			}
+		}, unusable},
+		{"the entry is writable by others", func(t *testing.T, dir string) {
+			if err := os.Chmod(objectPath(dir), 0o602); err != nil {
+				t.Fatal(err)
+			}
+		}, unusable},
+		{"the entry changed while it was opened", func(t *testing.T, dir string) {
+			afterLook = func(string) { os.Remove(objectPath(dir)) }
+			t.Cleanup(func() { afterLook = nil })
+		}, unusable},
+		{"the entry is too large", func(t *testing.T, dir string) {
+			if err := os.WriteFile(objectPath(dir), make([]byte, MaxObjectBytes+1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, unusable},
+		{"the bytes do not match the name", func(t *testing.T, dir string) {
+			changeObject(t, dir)
+		}, unusable},
+		{"the directory of two digits cannot be searched", func(t *testing.T, dir string) {
+			if err := os.Chmod(objectDir(dir), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(objectDir(dir), 0o700) })
+		}, failure},
+		{"the object passes", func(*testing.T, string) {}, passes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, s := storedArray(t)
+			tt.change(t, dir)
+			data, err := s.Get(arrayName)
+			unknown, missing := errors.Is(err, ErrUnknownObject), errors.Is(err, ErrEvidenceMissing)
+			var ok bool
+			switch tt.want {
+			case absent:
+				ok = unknown && missing
+			case unusable:
+				ok = !unknown && missing
+			case failure:
+				ok = err != nil && !unknown && !missing
+			case passes:
+				ok = err == nil && string(data) == "[]"
+			}
+			if !ok {
+				t.Fatalf("Get = %q, %v; unknown object %v, evidence missing %v", data, err, unknown, missing)
+			}
+		})
+	}
+}
+
+// Put still writes an object whose directory or file is absent.
+func TestPutAfterUnknownObject(t *testing.T) {
+	_, s := lockedStore(t)
+	if _, err := s.Get(arrayName); !errors.Is(err, ErrUnknownObject) {
+		t.Fatalf("Get before Put = %v; want ErrUnknownObject", err)
+	}
+	if _, err := s.Put([]byte("[]")); err != nil {
+		t.Fatal(err)
+	}
+	wantBytes(t, s, arrayName, []byte("[]"))
+}
+
 func TestPutEmpty(t *testing.T) {
 	dir, s := lockedStore(t)
 	name, err := s.Put([]byte{})

@@ -31,10 +31,12 @@ type Report struct {
 	Faults  []Fault // every fault, in the order of section 3.3
 }
 
-// The seven entries of the layout.
+// The seven entries of the layout, and the two root files that the layer
+// of the service keeps beside them.
 var layoutNames = map[string]bool{
 	"store.json": true, "lock": true, "objects": true, "lines": true,
 	"counts": true, "cache": true, "tmp": true,
+	"layer.json": true, "registry.json": true,
 }
 
 // Check walks the whole store (section 3.3). An error means the walk could not be completed.

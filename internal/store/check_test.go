@@ -81,6 +81,20 @@ func TestCheckTwoObjects(t *testing.T) {
 	wantReport(t, check(t, s), 2, nil)
 }
 
+// The two root files of the layer belong in the store directory; a name
+// that is only close to one of them does not.
+func TestCheckLayerRootFiles(t *testing.T) {
+	dir, s := storedObjects(t)
+	writeFile(t, filepath.Join(dir, "layer.json"))
+	writeFile(t, filepath.Join(dir, "registry.json"))
+	writeFile(t, filepath.Join(dir, "registry.json.old"))
+	writeFile(t, filepath.Join(dir, "objects", "layer.json"))
+	wantReport(t, check(t, s), 2, []Fault{
+		{"objects/layer.json", unexpected},
+		{"registry.json.old", unexpected},
+	})
+}
+
 func TestCheckSevenChanges(t *testing.T) {
 	dir, s := storedObjects(t)
 	if err := os.WriteFile(filepath.Join(dir, arrayFile), []byte("[}"), 0o600); err != nil {
