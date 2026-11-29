@@ -4,9 +4,11 @@
 
 //go:debug decoratemappings=0
 
-// Command reliance is the gate. Every command except judge writes exactly
-// one record to standard output and ends with the exit status of
-// docs/interface.md section 1.3.
+// Command reliance is the gate. Every command except judge and review
+// writes exactly one record to standard output and ends with the exit
+// status of docs/interface.md section 1.3. Review is the maintainer's
+// console, which writes lines for a person; a wrong command line still
+// gives the usage record.
 package main
 
 import (
@@ -100,6 +102,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		return runStoreCheck(args[2:], stdout, stderr)
 	case len(args) >= 1 && args[0] == "judge":
 		return runJudge(args[1:], stdin, stdout, stderr)
+	case len(args) >= 1 && args[0] == "review":
+		return runReview(args[1:], stdin, stdout, stderr)
 	}
 	say(stderr, "reliance: the command is not known")
 	return emit(stdout, stderr, problem("usage"), exitInput)
