@@ -4,6 +4,8 @@ import (
 	"math"
 	"math/bits"
 	"strconv"
+
+	"reliance/internal/format"
 )
 
 // saturated stands for a number that does not fit in a uint64. Counts and
@@ -138,6 +140,60 @@ func (d *Desc) computeLargestSize() uint64 {
 		return n
 	}
 	return saturated
+}
+
+// LargestDepth gives the largest depth of a value of d, by rule D9 of the
+// format document. A build of a scope refuses a description whose values can
+// be deeper than generated code may take (interface section 9.3, step 5).
+//
+// Only values that d holds count. Every description holds at least one
+// value, so a list description with max_len 1 or more holds a list with an
+// item of the largest depth of its item description. A list description with
+// max_len 0 holds the empty list alone, of depth 1. It never lists values.
+func (d *Desc) LargestDepth() int {
+	switch d.form {
+	case formValues:
+		deepest := 0
+		for _, v := range d.values {
+			deepest = max(deepest, valueDepth(v))
+		}
+		return deepest
+	case formList:
+		if d.maxLen == 0 {
+			return 1
+		}
+		return 1 + d.item.LargestDepth()
+	case formTuple, formRecord:
+		deepest := 0
+		for _, part := range d.parts {
+			deepest = max(deepest, part.LargestDepth())
+		}
+		return 1 + deepest
+	}
+	// bool, int and string hold no list and no record.
+	return 0
+}
+
+// valueDepth gives the depth of v by rule D9: 0 for a value that is not a
+// list or a record, 1 for an empty list or record, and otherwise 1 more than
+// its deepest member.
+func valueDepth(v format.Value) int {
+	deepest := 0
+	switch v.Kind() {
+	case format.KindList:
+		items, _ := v.AsList()
+		for _, item := range items {
+			deepest = max(deepest, valueDepth(item))
+		}
+	case format.KindRecord:
+		fields, _ := v.AsRecord()
+		for _, f := range fields {
+			deepest = max(deepest, valueDepth(f.Value))
+		}
+	default:
+		return 0
+	}
+	return 1 + deepest
 }
 
 // LargestSize gives the largest size of a value of d (section 5). When the

@@ -106,6 +106,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (status int) 
 		return runJudge(args[1:], stdin, stdout, stderr)
 	case len(args) >= 1 && args[0] == "review":
 		return runReview(args[1:], stdin, stdout, stderr)
+	case len(args) >= 2 && args[0] == "scope" && args[1] == "build":
+		return runScopeBuild(args[2:], stdout, stderr)
+	case len(args) >= 2 && args[0] == "scope" && args[1] == "list":
+		return runScopeList(args[2:], stdout, stderr)
+	case len(args) >= 2 && args[0] == "profile" && args[1] == "default":
+		return runProfileDefault(args[2:], stdout, stderr)
 	}
 	say(stderr, "reliance: the command is not known")
 	return emit(stdout, stderr, problem("usage"), exitInput)
@@ -158,11 +164,15 @@ func emit(stdout, stderr io.Writer, rec format.Value, status int) int {
 // command line.
 var errEmptyStorePath = errors.New("the store path is empty")
 
-// problemOf turns an error of the store into its record and exit status
-// (docs/interface.md section 1.4).
+// problemOf turns an error into its record and exit status: a problem of
+// stage 2 with its record (docs/interface.md section 9.1), or an error of
+// the store (section 1.4).
 func problemOf(err error) (format.Value, int) {
 	var locked *store.LockedError
+	var known *failure
 	switch {
+	case errors.As(err, &known):
+		return known.record, known.status
 	case errors.Is(err, errEmptyStorePath):
 		return problem("usage"), exitInput
 	case errors.As(err, &locked):

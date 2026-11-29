@@ -21,6 +21,7 @@ No file here holds the scope document. The tests build it, and its hash is `3d47
 
 | File | What it is |
 | --- | --- |
+| `scope.json` | The scope source of the scope above. It has no filter and so no module, and `scope build` builds it into the scope with that hash. |
 | `r1.json`, `r1.star` | Reading 1: admins may deploy also during a freeze; engineers may deploy up to but not including 17:00. |
 | `r2.json`, `r2.star` | Reading 2: a freeze stops admins too; engineers may deploy up to but not including 17:00. |
 | `r3.json`, `r3.star` | Reading 3: admins may deploy also during a freeze; engineers may still deploy at 17:00. |

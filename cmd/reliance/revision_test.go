@@ -17,7 +17,7 @@ import (
 func TestVersionRecordStamps(t *testing.T) {
 	const rev = "0123456789abcdef0123456789abcdef01234567"
 	record := func(revision string) string {
-		return `{"format":1,"go":"go1.26.10","interpreter":"none","revision":"` + revision + `","version":"0.1.0-dev"}`
+		return `{"format":1,"go":"go1.26.10","interpreter":"` + interpreterVersion + `","revision":"` + revision + `","version":"0.2.0-dev"}`
 	}
 	tests := []struct {
 		name, stamp, want string
@@ -31,11 +31,11 @@ func TestVersionRecordStamps(t *testing.T) {
 		{"the empty string", "", record("unknown")},
 	}
 	for _, tt := range tests {
-		if got := string(format.Canonical(versionRecord("go1.26.10", tt.stamp))); got != tt.want {
+		if got := string(format.Canonical(versionRecord(gateVersion, "go1.26.10", interpreterVersion, tt.stamp))); got != tt.want {
 			t.Fatalf("%s: %s", tt.name, got)
 		}
 	}
-	if got := string(format.Canonical(versionRecord("go1.26.10", revision))); got != record("unknown") {
+	if got := string(format.Canonical(versionRecord(gateVersion, "go1.26.10", interpreterVersion, revision))); got != record("unknown") {
 		t.Fatalf("a build without a stamp: %s", got)
 	}
 }

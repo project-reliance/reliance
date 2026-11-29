@@ -167,6 +167,102 @@ func TestLargestSize(t *testing.T) {
 	}
 }
 
+// nestedTuples gives the description of bool inside n tuples of one item
+// each. It is built as a value, because the text of 33 such tuples is deeper
+// than the default depth limit of the decoder.
+func nestedTuples(n int) format.Value {
+	d := format.MustRecord(format.Field{Key: "form", Value: format.MustString("bool")})
+	for range n {
+		d = format.MustRecord(
+			format.Field{Key: "form", Value: format.MustString("tuple")},
+			format.Field{Key: "items", Value: format.List([]format.Value{d})},
+		)
+	}
+	return d
+}
+
+// The depths of the last paragraph of interface section 10.8, and more.
+func TestLargestDepth(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want int
+	}{
+		{"IDS", idsText, 0},
+		{"LISTS", listsText, 1},
+		{"a list of LISTS", `{"form":"list","item":` + listsText + `,"min_len":0,"max_len":2}`, 2},
+		{"a list of bool with max_len 0", `{"form":"list","item":{"form":"bool"},"min_len":0,"max_len":0}`, 1},
+		{"a list of LISTS with max_len 0", `{"form":"list","item":` + listsText + `,"min_len":0,"max_len":0}`, 1},
+		{"values [[1,[2]],3]", `{"form":"values","values":[[1,[2]],3]}`, 2},
+		{"a tuple of an int and LISTS", `{"form":"tuple","items":[{"form":"int","min":0,"max":1},` + listsText + `]}`, 2},
+		{"a record with one field of bool", `{"form":"record","fields":{"a":{"form":"bool"}}}`, 1},
+		{"bool", `{"form":"bool"}`, 0},
+		{"int", wideText, 0},
+		{"string", stringText, 0},
+		{"values with the empty list and the empty record", `{"form":"values","values":[[],{},1]}`, 1},
+		{"a list with min_len 1", `{"form":"list","item":{"form":"bool"},"min_len":1,"max_len":1}`, 1},
+		{"a record of a list and an int", `{"form":"record","fields":{"a":` + listsText + `,"b":{"form":"int","min":0,"max":1}}}`, 2},
+	}
+	for _, tt := range tests {
+		if got := mustParse(t, tt.text).LargestDepth(); got != tt.want {
+			t.Errorf("%s: largest depth %d, want %d", tt.name, got, tt.want)
+		}
+	}
+	// A tuple with no items is not a description that Parse accepts, but
+	// the rule gives it the depth of an empty list.
+	if got := (&Desc{form: formTuple}).LargestDepth(); got != 1 {
+		t.Errorf("a tuple with no items: largest depth %d, want 1", got)
+	}
+	for _, n := range []int{32, 33} {
+		d, err := Parse(nestedTuples(n), "")
+		if err != nil {
+			t.Fatalf("%d tuples: %v", n, err)
+		}
+		if got := d.LargestDepth(); got != n {
+			t.Errorf("bool inside %d tuples: largest depth %d, want %d", n, got, n)
+		}
+	}
+}
+
+// depthOf gives the depth of a value by rule D9 of the format document.
+func depthOf(v format.Value) int {
+	var parts []format.Value
+	switch v.Kind() {
+	case format.KindList:
+		parts, _ = v.AsList()
+	case format.KindRecord:
+		fields, _ := v.AsRecord()
+		for _, f := range fields {
+			parts = append(parts, f.Value)
+		}
+	default:
+		return 0
+	}
+	deepest := 0
+	for _, p := range parts {
+		deepest = max(deepest, depthOf(p))
+	}
+	return 1 + deepest
+}
+
+func TestLargestDepthMatchesListing(t *testing.T) {
+	for _, text := range []string{
+		listsText, stringText, recordText, tupleText,
+		`{"form":"list","item":` + tupleText + `,"min_len":0,"max_len":1}`,
+		`{"form":"list","item":{"form":"values","values":[[[]],1]},"min_len":0,"max_len":2}`,
+	} {
+		d := mustParse(t, text)
+		count, _ := d.Count(1 << 53)
+		deepest := 0
+		for i := range count {
+			deepest = max(deepest, depthOf(d.At(i)))
+		}
+		if got := d.LargestDepth(); got != deepest {
+			t.Errorf("%s: largest depth %d, listing gives %d", text, got, deepest)
+		}
+	}
+}
+
 func TestLargestSizeMatchesListing(t *testing.T) {
 	for _, text := range []string{listsText, stringText, recordText, tupleText} {
 		d := mustParse(t, text)

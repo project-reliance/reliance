@@ -97,7 +97,7 @@ func TestClosedStandardError(t *testing.T) {
 			func(out string) bool { return out == usage }},
 		{"version", "", []string{"version"}, 0,
 			func(out string) bool {
-				return strings.HasPrefix(out, `{"format":1,"go":"`) && strings.HasSuffix(out, `,"version":"0.1.0-dev"}`+"\n") && strings.Count(out, "\n") == 1
+				return strings.HasPrefix(out, `{"format":1,"go":"`) && strings.HasSuffix(out, `,"version":"0.2.0-dev"}`+"\n") && strings.Count(out, "\n") == 1
 			}},
 		{"judge on a line that is not a document", "{{{", []string{"judge", "--scope", sc, "--tables", tb, "--coverage", cov}, 0,
 			func(out string) bool { return out == `{"verdict":"malformed"}`+"\n" }},

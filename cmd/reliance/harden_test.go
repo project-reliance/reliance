@@ -38,6 +38,11 @@ func TestMain(m *testing.M) {
 // buildDir holds the program that the tests build. TestMain removes it.
 var buildDir string
 
+// exampleRevision is the revision of the gate of the worked examples of
+// docs/interface.md section 10. The program that the tests build carries it,
+// so its records can be compared byte for byte with that section.
+const exampleRevision = "d59e3c1c9774fd80242256ea9d79e14b626dc7db"
+
 // builtProgram builds the program from the source in this directory, once
 // for the test run, so that the tests never run the program of an earlier
 // build.
@@ -50,7 +55,7 @@ var builtProgram = sync.OnceValues(func() (string, error) {
 	path := filepath.Join(dir, "reliance")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", path, ".")
+	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags", "-X main.revision="+exampleRevision, "-o", path, ".")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("%v: %s", err, out)
@@ -131,7 +136,7 @@ func TestStartUnderAnOpenMask(t *testing.T) {
 		t.Fatalf("version under the mask 0000: %v", err)
 	}
 	out := stdout.String()
-	if !strings.HasPrefix(out, `{"format":1,"go":"`) || !strings.HasSuffix(out, `,"version":"0.1.0-dev"}`+"\n") || strings.Count(out, "\n") != 1 {
+	if !strings.HasPrefix(out, `{"format":1,"go":"`) || !strings.HasSuffix(out, `,"version":"0.2.0-dev"}`+"\n") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("version under the mask 0000: %q", out)
 	}
 }

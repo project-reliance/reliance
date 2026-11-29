@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"reliance/internal/format"
+	"reliance/internal/profile"
 )
 
 func isRevision(s string) bool {
@@ -45,7 +46,9 @@ func TestVersion(t *testing.T) {
 	interpreter, _ := f.String("interpreter")
 	revision, _ := f.String("revision")
 	version, _ := f.String("version")
-	if n != 1 || goVersion != runtime.Version() || interpreter != "none" || version != "0.1.0-dev" {
+	// The program of the test names no module in its build information, so
+	// the interpreter of its default profile is unknown.
+	if n != 1 || goVersion != runtime.Version() || interpreter != profile.ThisGate().InterpreterVersion || version != "0.2.0-dev" {
 		t.Fatalf("record %s", got.out)
 	}
 	if revision != "unknown" && !isRevision(revision) {
@@ -57,10 +60,16 @@ func TestVersion(t *testing.T) {
 }
 
 func TestVersionRecord(t *testing.T) {
-	// Section 4.7: a build that did not record the revision.
+	// Section 4.7: a gate of stage 1 from a build that did not record the
+	// revision.
 	want := `{"format":1,"go":"go1.26.10","interpreter":"none","revision":"unknown","version":"0.1.0-dev"}`
-	if got := string(format.Canonical(versionRecord("go1.26.10", "unknown"))); got != want {
+	if got := string(format.Canonical(versionRecord("0.1.0-dev", "go1.26.10", "none", "unknown"))); got != want {
 		t.Fatalf("section 4.7: %s", got)
+	}
+	// Section 10.10: a gate of stage 2.
+	want = `{"format":1,"go":"go1.26.10-X:nodwarf5","interpreter":"v0.0.0-20261021141710-4f4267fb140d","revision":"d59e3c1c9774fd80242256ea9d79e14b626dc7db","version":"0.2.0-dev"}`
+	if got := string(format.Canonical(versionRecord(gateVersion, "go1.26.10-X:nodwarf5", interpreterVersion, exampleRevision))); got != want {
+		t.Fatalf("section 10.10: %s", got)
 	}
 }
 
@@ -108,7 +117,7 @@ func TestBuiltProgram(t *testing.T) {
 		check  func(out string) bool
 	}{
 		{"version", "", []string{"version"}, 0,
-			func(out string) bool { return strings.Contains(out, `"version":"0.1.0-dev"`) }},
+			func(out string) bool { return strings.Contains(out, `"version":"0.2.0-dev"`) }},
 		{"judge on the stream of section 13.7", stream(t), []string{"judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-bytes", "204"}, 0,
 			func(out string) bool { return len(out) == 1774 && shaOf(out) == outputSHA }},
 		{"judge with a byte limit of 0", "", []string{"judge", "--scope", sc, "--tables", tb, "--coverage", cov, "--max-bytes", "0"}, 2,
