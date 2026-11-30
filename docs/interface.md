@@ -11,8 +11,8 @@ The document is written in stages. Each stage is frozen before the code for it i
 | 1 | The rules for every command, the store, and the commands `version`, `store init` and `store check` |
 | 2 | Sources, the runtime for generated code, and building a scope |
 | 3 | Function agreements, artifact tables, checks, releases and calls, and the verification layer: the service, its socket, the console, the adapter and the build commands |
-| 3 | Agreements for functions: building, decisions, adoption, comparing, artifacts, checks, release and calls |
-| 4 | Handlers: sessions and serving |
+| 4 | Licenses and computed tables: the review protocol of sections 4 and 5 of the paper in `paper/` |
+| 5 | Handlers: sessions and serving |
 
 ## 1. Commands in general
 
@@ -1577,3 +1577,4 @@ Stage 3 makes these changes to the text of stages 1 and 2.
 
 1. Section 7.2, step 2. The worker finds the size of its address space by reading the first number of `/proc/self/statm`. It opens that file read-only with raw system calls, reads it and closes it at once, all before step 4. It changes no limit to find the size. A value of `worker_bytes` smaller than one page fails step 2, because the kernel counts the address space in whole pages, so such a limit allows no new mapping.
 2. The first line of the document names stages 1, 2 and 3, and the table of stages has a row for stage 3.
+3. The table of stages names stage 4 as licenses and computed tables, the review protocol that sections 4 and 5 of the paper in `paper/` design, and stage 5 as handlers. A row after stage 3 is a plan. Its text is fixed when its stage is written.
