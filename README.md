@@ -37,7 +37,7 @@ The files are in [examples/deploy-window](examples/deploy-window). `internal/agr
 
 ## Build and test
 
-Requires Go 1.26 on Linux.
+Requires Go 1.26 on Linux, and Python 3 for the check of the paper's numbers.
 
 ```sh
 make gate    # gofmt, go vet, go test -race, and the build

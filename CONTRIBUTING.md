@@ -10,7 +10,7 @@ Open an issue before a change to the data format (`docs/format.md`), the interfa
 
 ## Development
 
-You need Go 1.26 on Linux.
+You need Go 1.26 on Linux, and Python 3 for the check of the paper's numbers in `make gate`.
 
 ```sh
 git clone https://github.com/project-reliance/reliance.git

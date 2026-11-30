@@ -3,9 +3,10 @@
 export GOPROXY := off
 export GOTOOLCHAIN := local
 
-.PHONY: gate build
+.PHONY: gate build paper
 
 gate:
+	$(MAKE) paper
 	@unformatted="$$(gofmt -l .)"; \
 	if [ -n "$$unformatted" ]; then \
 		echo "gofmt: these files need formatting:"; \
@@ -16,6 +17,14 @@ gate:
 	go test -race -count=1 ./...
 	go build ./...
 	$(MAKE) build
+
+# The numbers of the paper come from its prototype. The check fails when the
+# prototype no longer prints docs/paper/results.txt exactly.
+paper:
+	@python3 -I docs/paper/prototype.py | cmp -s - docs/paper/results.txt || { \
+		echo "paper: docs/paper/prototype.py no longer prints docs/paper/results.txt"; \
+		exit 1; \
+	}
 
 # The revision stamp comes from the source of this module (scripts/revision.sh),
 # not from what the toolchain would record, and it is taken before the build
