@@ -1,0 +1,118 @@
+Cases in scope: 2016
+Cases on which the four readings disagree: 341
+
+== 1. Licenses and certificates found from each table ==
+reading 1                    allowed  752  licenses  8  certificate  4 (lower bound  4)  contrast pairs  8  cases shown 12
+reading 2                    allowed  416  licenses  7  certificate  4 (lower bound  4)  contrast pairs  9  cases shown 13
+reading 3                    allowed  757  licenses  8  certificate  4 (lower bound  4)  contrast pairs  8  cases shown 12
+reading 4                    allowed  421  licenses  7  certificate  4 (lower bound  4)  contrast pairs  9  cases shown 13
+code b (contractor bug)      allowed  496  licenses  7  certificate  4 (lower bound  4)  contrast pairs 13  cases shown 19
+
+== 2. What a reviewer of code that implements reading 2 is shown ==
+Licenses:
+  - Mon, Tue, Wed, Thu, Fri are interchangeable
+  - a more privileged role never has fewer permissions
+  - when there is a freeze, day and role and time do not matter
+  - when the role is admin, day and time do not matter
+  - when the day is Sat/Sun and the role is engineer, freeze and time do not matter
+  - when the role is contractor, day and freeze and time do not matter
+  - always, the allowed times form one interval
+Certificate cases:
+  case   65  Mon no-freeze engineer   08:30 -> refused
+  case   66  Mon no-freeze engineer   09:00 -> allowed
+  case   81  Mon no-freeze engineer   16:30 -> allowed
+  case   82  Mon no-freeze engineer   17:00 -> refused
+Contrast pairs (one change flips the outcome):
+  Mon no-freeze admin      00:00 -> allowed | Mon no-freeze engineer   00:00 -> refused
+  Mon no-freeze admin      00:00 -> allowed | Mon freeze    admin      00:00 -> refused
+  Mon no-freeze admin      17:00 -> allowed | Mon no-freeze engineer   17:00 -> refused
+  Mon no-freeze engineer   08:30 -> refused | Mon no-freeze engineer   09:00 -> allowed
+  Mon no-freeze engineer   09:00 -> allowed | Mon no-freeze contractor 09:00 -> refused
+  Mon no-freeze engineer   09:00 -> allowed | Mon freeze    engineer   09:00 -> refused
+  Mon no-freeze engineer   09:00 -> allowed | Sat no-freeze engineer   09:00 -> refused
+  Mon no-freeze engineer   16:30 -> allowed | Mon no-freeze engineer   17:00 -> refused
+  Sat no-freeze admin      00:00 -> allowed | Sat no-freeze engineer   00:00 -> refused
+
+== 3. Assumptions against effort, for reading 2 (the seven licenses) ==
+  no licenses                                    certificate 2016
+  + weekdays are interchangeable                 certificate  864  (lower bound  864)
+  + the role order                               certificate  432  (lower bound  432)
+  + allowed times form one interval              certificate  266  (lower bound  266)
+  + the four 'does not matter' licenses          certificate    4  (lower bound    4)
+Certificate size when one of the seven is withheld (4 with all seven):
+    20  without: Mon, Tue, Wed, Thu, Fri are interchangeable
+     6  without: a more privileged role never has fewer permissions
+     5  without: when there is a freeze, day and role and time do not matter
+    10  without: when the role is admin, day and time do not matter
+   100  without: when the day is Sat/Sun and the role is engineer, freeze and time do not matter
+    21  without: when the role is contractor, day and freeze and time do not matter
+    48  without: always, the allowed times form one interval
+
+== 4. A person with a hidden intent reviews code that implements reading 2 ==
+Asking only where the four readings disagree: cases [82, 144], then reading 2 is adopted
+rows: whether the printout rows of the adopted table (cases [0, 504, 1008, 1511, 2015]) show a difference.
+A: the person accepts all seven licenses.
+   cert, all: caught by the certificate cases, or by certificate cases and contrast
+   pairs, when the lowest-numbered eligible case of each kind is shown;
+   every, some: caught whichever eligible cases are shown, or for at least one choice;
+   probe: chance that one random unshown case reveals a miss under the first rule.
+B: the person accepts only those of the seven that their intent obeys:
+   licenses accepted, certificate size, certificate cases that disagree with the code.
+intent                                     cells | 2 asked rows | cert all  every some probe | accepted  cert disagree
+reading 2 (the code is right)                  0 | right   -    | -    -    -     -    -     |        7     4        0
+reading 1                                    336 | right   -    | NO   yes  yes   yes  -     |        6     5        1
+reading 3                                    341 | right   -    | yes  yes  yes   yes  -     |        6     5        2
+reading 4                                      5 | right   -    | yes  yes  yes   yes  -     |        7     4        1
+contractors deploy like engineers             80 | MISSED  NO   | NO   yes  yes   yes  -     |        6    21       16
+engineers have a lunch break 12:00-13:00      10 | MISSED  NO   | NO   NO   NO    yes  0.005 |        6    48        2
+engineers stop at 15:00 on Fridays             4 | MISSED  NO   | NO   NO   NO    yes  0.002 |        6    20        1
+Saturday is a working day                     16 | MISSED  yes  | NO   yes  NO    yes  -     |        6   100       16
+the window opens at 08:00                     10 | MISSED  NO   | yes  yes  yes   yes  -     |        7     4        1
+the window closes at 18:00                    10 | MISSED  NO   | yes  yes  yes   yes  -     |        7     4        1
+admins in a freeze only in working hours      80 | MISSED  NO   | NO   NO   NO    yes  0.040 |        5   154       16
+engineers never deploy on Fridays             16 | MISSED  NO   | NO   NO   NO    yes  0.008 |        6    20        2
+admins never deploy on weekends               96 | MISSED  NO   | NO   yes  yes   yes  -     |        6    10        4
+nobody deploys from 00:00 to 05:00            70 | MISSED  yes  | NO   yes  NO    yes  -     |        6    10        3
+Of 13 intents that differ from the code: the two reading questions end right for 3, and the printout rows show a difference for 2 more;
+  A: certificate 4, with pairs 9, under every choice 7, under some choice 13;  B: 13
+Cases shown under A: 13
+
+== 5. Reviewing code b (the contractor bug) when the intent is reading 2 ==
+Cells where code b differs from the intent: 80
+  rejected certificate case: Mon no-freeze contractor 09:00 -> code says allowed
+  rejected certificate case: Mon no-freeze contractor 16:30 -> code says allowed
+Licenses of code b that the intent does not obey: 0
+
+== 6. Why is one cell allowed?  A minimal support ==
+Cell: Wed no-freeze engineer   12:00 -> allowed
+  decision: Mon no-freeze engineer   09:00 -> allowed
+  decision: Mon no-freeze engineer   16:30 -> allowed
+  license:  Mon, Tue, Wed, Thu, Fri are interchangeable
+  license:  always, the allowed times form one interval
+
+== 7. Minutes instead of half hours: regions from decided points and code literals ==
+Code A compares the time with ['09:00', '17:00']; comparison-only: True
+Code B compares the time with ['09:00', '16:30']; comparison-only: True
+Code C compares the time with ['09:00', '16:45']; comparison-only: True
+A, B and C agree on all 48 half-hour points: True
+A and B differ on 29 of the 1440 minutes
+A and C differ on 15 of the 1440 minutes
+B and C differ on 14 of the 1440 minutes
+Regions from the decided points alone: 9
+Regions after adding the literals of A and B: 9
+Regions after adding the literals of C: 11, in place of 1440 minutes
+All three programs are constant on every region: True
+  00:00..08:29  contract: refused  A: refused  B: refused  C: refused
+  08:30         contract: refused  A: refused  B: refused  C: refused
+  08:31..08:59  contract: open     A: refused  B: refused  C: refused
+  09:00         contract: allowed  A: allowed  B: allowed  C: allowed
+  09:01..16:29  contract: allowed  A: allowed  B: allowed  C: allowed
+  16:30         contract: allowed  A: allowed  B: allowed  C: allowed
+  16:31..16:44  contract: open     A: allowed  B: refused  C: allowed
+  16:45         contract: open     A: allowed  B: refused  C: refused
+  16:46..16:59  contract: open     A: allowed  B: refused  C: refused
+  17:00         contract: refused  A: refused  B: refused  C: refused
+  17:01..23:59  contract: refused  A: refused  B: refused  C: refused
+If the person decides 16:31..16:59 is allowed (and 08:31..08:59 refused): A accepted, B rejected, C rejected (11 region checks agree with 1440 minute checks)
+If the person decides 16:31..16:59 is refused (and 08:31..08:59 refused): A rejected, B accepted, C rejected (11 region checks agree with 1440 minute checks)
+If the person decides 16:31..16:44 is allowed and 16:45..16:59 is refused (and 08:31..08:59 refused): A rejected, B rejected, C accepted (11 region checks agree with 1440 minute checks)

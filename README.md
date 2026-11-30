@@ -99,10 +99,11 @@ These are the known limits of this stage. The demo prints them too.
 | `internal/console`, `internal/layercmd` | The console and the commands that talk to the service |
 | `demo`, `examples` | The demo scripts and the deploy window example |
 | `docs` | The data format and the interface |
+| `docs/paper` | The paper on where the boundary for machine-written code belongs, its prototype and the prototype's output |
 
 ## Ways to help
 
-reliance is an open experiment, and anyone who wants to explore the idea is welcome. These are good places to start:
+reliance is an open experiment, and anyone who wants to explore the idea is welcome. The paper [Delegation, Not Compilation](docs/paper/delegation-not-compilation.md) explains the idea, measures the limits of this stage, and gives the design of the next one. These are good places to start:
 
 - Run the demo on a throwaway machine and report what breaks, or what is unclear.
 - Point your own coding assistant at `reliance-mcp` and see how well it proposes readings and writes code against an adopted agreement.
@@ -111,6 +112,7 @@ reliance is an open experiment, and anyone who wants to explore the idea is welc
   - Agreements that allow more than one outcome for a case (permissions), and replacing a decision.
   - Scopes too large to check case by case, and code with effects.
   - Languages other than Starlark.
+  - The predictions in section 8 of the paper, such as whether people reject licenses that their intent breaks. None of them has been tested with people.
 
 Open an issue to discuss an idea before a large change. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build and test, and report security problems as described in [SECURITY.md](SECURITY.md).
 
